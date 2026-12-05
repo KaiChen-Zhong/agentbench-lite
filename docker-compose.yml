@@ -1,0 +1,30 @@
+version: "3.9"
+
+services:
+  redis:
+    image: redis:7.2-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  agentbench-api:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      AGENTBENCH_SANDBOX_BACKEND: local
+      AGENTBENCH_QUEUE_BACKEND: redis
+      AGENTBENCH_REDIS_URL: redis://redis:6379/0
+      AGENTBENCH_MAX_CONCURRENCY: "64"
+    volumes:
+      - agentbench_data:/app/.agentbench_data
+    depends_on:
+      redis:
+        condition: service_healthy
+
+volumes:
+  agentbench_data:

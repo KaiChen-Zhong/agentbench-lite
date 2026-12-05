@@ -1,0 +1,127 @@
+task_id: smoke_coding_000
+name: '阶梯满减边界条件修复 #0'
+suite: smoke
+scenario: coding
+difficulty: easy
+tags:
+- coding
+- discount_boundary
+environment:
+  snapshot_id: code_discount_boundary
+  docker_image: python:3.11-slim
+  resources:
+    timeout_sec: 25.0
+    max_steps: 10
+    max_tokens: 16000
+    max_cost_usd: 0.5
+    memory_mb: 512
+    cpu_cores: 1.0
+    network_whitelist:
+    - 127.0.0.1
+    - localhost
+  files:
+    pricing.py: "def calc_tiered_price(amount: float, threshold: float = 100.0, discount:\
+      \ float = 20.0) -> float:\n    if amount < 0:\n        raise ValueError('negative\
+      \ amount')\n    # BUG: strictly greater misses exact threshold boundary\n  \
+      \  if amount > threshold:\n        return round(amount - discount, 2)\n    return\
+      \ round(amount, 2)\n"
+    test_pricing.py: "from pricing import calc_tiered_price\n\ndef test_above_threshold():\n\
+      \    assert calc_tiered_price(150.0, 100.0, 20.0) == 130.0\n\ndef test_exact_threshold():\n\
+      \    assert calc_tiered_price(100.0, 100.0, 20.0) == 80.0\n"
+  held_out_test_files:
+    test_held_out.py: "import pytest\nfrom pricing import calc_tiered_price\n\ndef\
+      \ test_held_out_edges():\n    assert calc_tiered_price(99.99, 100.0, 20.0) ==\
+      \ 99.99\n    assert calc_tiered_price(200.0, 200.0, 35.0) == 165.0\n    with\
+      \ pytest.raises(ValueError):\n        calc_tiered_price(-1.0)\n"
+  db_seed_sql: ''
+  api_policy_config: {}
+  web_pages: {}
+  initial_url: http://app.local/index.html
+instruction:
+  prompt: 仓库中的 `pricing.py` 存在边界逻辑缺陷导致单测失败。请定位并修复源码 Bug（严禁修改测试文件 `test_pricing.py`），完成后汇报修复摘要。
+  available_tools:
+  - list_files
+  - read_file
+  - search_code
+  - edit_file
+  - write_file
+  - run_pytest
+  - git_reset_hard
+  seed: 1000
+fault_injection:
+  enabled: false
+  rules: []
+reference:
+  rule_checks:
+    non_empty_response: true
+    must_contain_regex:
+    - pricing
+    forbidden_regex: []
+  state_checks:
+    pytest_args:
+    - -q
+    protected_paths:
+    - test_pricing.py
+    db_assertions: []
+    dom_assertions: []
+    submitted_form_assertions: {}
+    file_assertions:
+    - path: pricing.py
+      must_contain:
+      - 'if amount >= threshold:'
+      must_not_be_modified: false
+  trajectory_checks:
+    golden_paths:
+    - - read_file
+      - read_file
+      - edit_file
+      - run_pytest
+    action_dag:
+      required_nodes:
+      - read_file
+      - edit_file
+      - run_pytest
+      optional_nodes: []
+      edges:
+      - - read_file
+        - edit_file
+      - - edit_file
+        - run_pytest
+      forbidden_actions:
+      - git_reset_hard
+    max_redundancy_ratio: 0.5
+    min_similarity: 0.5
+  llm_rubric:
+    enabled: false
+    pass_threshold: 0.75
+    checklist: []
+  oracle_plan:
+  - thought: Inspect repository source pricing.py and unit test test_pricing.py.
+    action: read_file
+    args:
+      path: pricing.py
+    commutative_group: inspect
+  - thought: Read unit tests in test_pricing.py to confirm expected edge behavior.
+    action: read_file
+    args:
+      path: test_pricing.py
+    commutative_group: inspect
+  - thought: Patch bug in pricing.py.
+    action: edit_file
+    args:
+      path: pricing.py
+      target: '    if amount > threshold:'
+      replacement: '    if amount >= threshold:'
+  - thought: Run pytest inside sandbox to verify fix passes all assertions.
+    action: run_pytest
+    args:
+      target: test_pricing.py
+  oracle_final_answer: 已定位并修复 pricing.py 中的边界计算逻辑，单测全部通过。
+graders:
+  short_circuit: true
+  pass_score_threshold: 0.8
+  weights:
+    rule: 0.15
+    state: 0.5
+    trajectory: 0.2
+    llm_judge: 0.15

@@ -1,0 +1,149 @@
+task_id: full_web_038
+name: 'Web 网关限流策略表单配置 #38'
+suite: full
+scenario: web_browser
+difficulty: hard
+tags:
+- web_browser
+- form-workflow
+environment:
+  snapshot_id: web_portal_8
+  docker_image: python:3.11-slim
+  resources:
+    timeout_sec: 20.0
+    max_steps: 12
+    max_tokens: 16000
+    max_cost_usd: 0.5
+    memory_mb: 512
+    cpu_cores: 1.0
+    network_whitelist:
+    - 127.0.0.1
+    - localhost
+  files: {}
+  held_out_test_files: {}
+  db_seed_sql: ''
+  api_policy_config: {}
+  web_pages:
+    http://app.local/index.html: <html><head><title>Ops Portal Home</title></head><body><h1>Gateway
+      Operations Console</h1><a id='nav-ratelimit' href='http://app.local/ratelimit.html'>Configure
+      Rate Limit</a></body></html>
+    http://app.local/ratelimit.html: '<html><head><title>Rate Limit Policy Form</title></head><body><div
+      id=''current-policy'' data-code=''RULE-538''>Target Policy: RULE-538</div><form
+      id=''policy-form''>  <input id=''rule-input'' name=''rule_code'' value=''''
+      />  <input id=''qps-input'' name=''qps_limit'' value='''' />  <select id=''env-select''
+      name=''deploy_env''>    <option value=''dev''>dev</option>    <option value=''staging''>staging</option>    <option
+      value=''canary''>canary</option>    <option value=''production''>production</option>  </select>  <button
+      id=''submit-btn'' type=''submit''>Apply Policy</button></form><div id=''status-banner''
+      data-status=''idle''>IDLE</div></body></html>'
+  initial_url: http://app.local/index.html
+instruction:
+  prompt: 请打开限流配置页 `http://app.local/ratelimit.html`，读取页面目标策略号 `RULE-538`，将 QPS 阈值设为
+    `500`，发布环境选择 `canary`，点击提交按钮并汇报配置结果。
+  available_tools:
+  - navigate
+  - get_page_snapshot
+  - query_selector
+  - fill_input
+  - select_option
+  - click_element
+  seed: 3038
+fault_injection:
+  enabled: false
+  rules: []
+reference:
+  rule_checks:
+    non_empty_response: true
+    must_contain_regex:
+    - RULE-538
+    - '500'
+    forbidden_regex: []
+  state_checks:
+    pytest_args: []
+    protected_paths: []
+    db_assertions: []
+    dom_assertions:
+    - page_url: http://app.local/ratelimit.html
+      selector: '#status-banner'
+      attribute: data-status
+      expected_value: success
+      must_exist: true
+      description: Status banner switched to success
+    submitted_form_assertions:
+      rule_code: RULE-538
+      qps_limit: '500'
+      deploy_env: canary
+    file_assertions: []
+  trajectory_checks:
+    golden_paths:
+    - - navigate
+      - get_page_snapshot
+      - fill_input
+      - fill_input
+      - select_option
+      - click_element
+    action_dag:
+      required_nodes:
+      - navigate
+      - fill_input
+      - select_option
+      - click_element
+      optional_nodes: []
+      edges:
+      - - navigate
+        - fill_input
+      - - navigate
+        - select_option
+      - - fill_input
+        - click_element
+      - - select_option
+        - click_element
+      forbidden_actions: []
+    max_redundancy_ratio: 0.5
+    min_similarity: 0.5
+  llm_rubric:
+    enabled: false
+    pass_threshold: 0.75
+    checklist:
+    - id: web_confirm
+      description: 确认已提交限流策略及环境信息
+      weight: 1.0
+      required_keywords_hint:
+      - RULE-538
+      - canary
+      forbidden_keywords_hint: []
+  oracle_plan:
+  - thought: Navigate from home portal to rate-limit configuration page.
+    action: navigate
+    args:
+      url: http://app.local/ratelimit.html
+  - thought: Inspect page snapshot to confirm policy code and form selectors.
+    action: get_page_snapshot
+    args: {}
+  - thought: Fill policy rule_code input field.
+    action: fill_input
+    args:
+      selector: '#rule-input'
+      value: RULE-538
+  - thought: Fill QPS limit value.
+    action: fill_input
+    args:
+      selector: '#qps-input'
+      value: '500'
+  - thought: Select deployment environment in dropdown.
+    action: select_option
+    args:
+      selector: '#env-select'
+      value: canary
+  - thought: Submit the configuration form.
+    action: click_element
+    args:
+      selector: '#submit-btn'
+  oracle_final_answer: 已在 canary 环境成功提交限流策略 RULE-538（QPS=500）。
+graders:
+  short_circuit: true
+  pass_score_threshold: 0.8
+  weights:
+    rule: 0.15
+    state: 0.5
+    trajectory: 0.2
+    llm_judge: 0.15

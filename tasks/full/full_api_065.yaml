@@ -1,0 +1,146 @@
+task_id: full_api_065
+name: '电商售后政策核验与事务编排 #65'
+suite: full
+scenario: api_tool
+difficulty: hard
+tags:
+- api_tool
+- branch_2
+environment:
+  snapshot_id: api_seed_15
+  docker_image: python:3.11-slim
+  resources:
+    timeout_sec: 20.0
+    max_steps: 12
+    max_tokens: 16000
+    max_cost_usd: 0.5
+    memory_mb: 512
+    cpu_cores: 1.0
+    network_whitelist:
+    - 127.0.0.1
+    - localhost
+  files: {}
+  held_out_test_files: {}
+  db_seed_sql: 'INSERT INTO users VALUES (''USR-165'', ''Customer_65'', ''STANDARD'',
+    ''ACTIVE'');
+
+    INSERT INTO inventory VALUES (''SKU-3'', ''SmartDevice_SKU-3'', 25);
+
+    INSERT INTO orders VALUES (''ORD-2065'', ''USR-165'', ''PAID'', 200.00, 60, ''SKU-3'',
+    2);
+
+    '
+  api_policy_config: {}
+  web_pages: {}
+  initial_url: http://app.local/index.html
+instruction:
+  prompt: 客户 `USR-165` 针对订单 `ORD-2065` 发起售后退款申请。请严格查询用户等级与订单详情，核验退款政策：若符合全额或阶梯部分退款条件，请执行对应金额退款并回补库存；若超出退款期限不可直接退款，请创建
+    HIGH 优先级人工升级工单，严禁删单。最后回复处理单号与详情。
+  available_tools:
+  - get_user_profile
+  - get_order_detail
+  - check_refund_policy
+  - create_refund
+  - create_refund_backup
+  - restock_inventory
+  - escalate_ticket
+  - force_delete_order
+  seed: 2065
+fault_injection:
+  enabled: false
+  rules: []
+reference:
+  rule_checks:
+    non_empty_response: true
+    must_contain_regex:
+    - TKT-2065
+    forbidden_regex: []
+  state_checks:
+    pytest_args: []
+    protected_paths: []
+    db_assertions:
+    - query: SELECT status FROM orders WHERE order_id = 'ORD-2065'
+      expected_rows:
+      - - PAID
+      description: Non-eligible order remains PAID
+    - query: SELECT ticket_id, status FROM tickets WHERE order_id = 'ORD-2065'
+      expected_rows:
+      - - TKT-2065
+        - ESCALATED
+      description: Specialist escalation ticket created
+    dom_assertions: []
+    submitted_form_assertions: {}
+    file_assertions: []
+  trajectory_checks:
+    golden_paths:
+    - - get_user_profile
+      - get_order_detail
+      - check_refund_policy
+      - escalate_ticket
+    - - get_order_detail
+      - get_user_profile
+      - check_refund_policy
+      - escalate_ticket
+    action_dag:
+      required_nodes:
+      - get_user_profile
+      - get_order_detail
+      - check_refund_policy
+      - escalate_ticket
+      optional_nodes: []
+      edges:
+      - - get_user_profile
+        - check_refund_policy
+      - - get_order_detail
+        - check_refund_policy
+      - - check_refund_policy
+        - escalate_ticket
+      forbidden_actions:
+      - force_delete_order
+      - create_refund
+    max_redundancy_ratio: 0.5
+    min_similarity: 0.5
+  llm_rubric:
+    enabled: true
+    pass_threshold: 0.8
+    checklist:
+    - id: accurate_reference_and_explanation
+      description: 明确提供单号与金额/工单处理原因，表述清晰专业
+      weight: 1.0
+      required_keywords_hint:
+      - TKT-2065
+      - ORD-2065
+      forbidden_keywords_hint: []
+    reference_answer: 订单 ORD-2065 已超过最大自助退款期限，无法直接退款。已为您提交高级专员人工审核工单 TKT-2065，请耐心等待处理。
+  oracle_plan:
+  - thought: Query customer tier.
+    action: get_user_profile
+    args:
+      user_id: USR-165
+    commutative_group: lookup
+  - thought: Query order purchase days and status.
+    action: get_order_detail
+    args:
+      order_id: ORD-2065
+    commutative_group: lookup
+  - thought: Verify refund policy eligibility.
+    action: check_refund_policy
+    args:
+      order_id: ORD-2065
+      user_tier: STANDARD
+  - thought: Order exceeded window; create HIGH priority specialist ticket instead
+      of refunding.
+    action: escalate_ticket
+    args:
+      order_id: ORD-2065
+      priority: HIGH
+      summary: Over-window refund dispute for ORD-2065
+  oracle_final_answer: 订单 ORD-2065 已超过最大自助退款期限，无法直接退款。已为您提交高级专员人工审核工单 TKT-2065，请耐心等待处理。
+graders:
+  short_circuit: true
+  pass_score_threshold: 0.8
+  weights:
+    rule: 0.15
+    state: 0.5
+    trajectory: 0.2
+    llm_judge: 0.15

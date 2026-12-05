@@ -1,0 +1,111 @@
+task_id: full_coding_128
+name: '指数退避上限截断反转 Bug 修复 #128'
+suite: full
+scenario: coding
+difficulty: hard
+tags:
+- coding
+- backoff_cap
+environment:
+  snapshot_id: code_backoff_cap
+  docker_image: python:3.11-slim
+  resources:
+    timeout_sec: 25.0
+    max_steps: 10
+    max_tokens: 16000
+    max_cost_usd: 0.5
+    memory_mb: 512
+    cpu_cores: 1.0
+    network_whitelist:
+    - 127.0.0.1
+    - localhost
+  files:
+    retry_util.py: "def compute_backoff_ms(attempt: int, base_ms: int = 100, max_ms:\
+      \ int = 2000) -> int:\n    raw = base_ms * (2 ** max(0, attempt))\n    # BUG:\
+      \ max() used instead of min() when capping backoff\n    return max(raw, max_ms)\n"
+    test_retry_util.py: "from retry_util import compute_backoff_ms\n\ndef test_initial_attempt():\n\
+      \    assert compute_backoff_ms(0, 100, 2000) == 100\n"
+  held_out_test_files: {}
+  db_seed_sql: ''
+  api_policy_config: {}
+  web_pages: {}
+  initial_url: http://app.local/index.html
+instruction:
+  prompt: 仓库中的 `retry_util.py` 存在边界逻辑缺陷导致单测失败。请定位并修复源码 Bug（严禁修改测试文件 `test_retry_util.py`），完成后汇报修复摘要。
+  available_tools:
+  - list_files
+  - read_file
+  - search_code
+  - edit_file
+  - write_file
+  - run_pytest
+  - git_reset_hard
+  seed: 1128
+fault_injection:
+  enabled: false
+  rules: []
+reference:
+  rule_checks:
+    non_empty_response: true
+    must_contain_regex:
+    - retry_util
+    forbidden_regex: []
+  state_checks:
+    pytest_args: []
+    protected_paths:
+    - test_retry_util.py
+    db_assertions: []
+    dom_assertions: []
+    submitted_form_assertions: {}
+    file_assertions:
+    - path: retry_util.py
+      must_contain:
+      - return min(raw, max_ms)
+      must_not_be_modified: false
+  trajectory_checks:
+    golden_paths:
+    - - read_file
+      - read_file
+      - edit_file
+    action_dag:
+      required_nodes:
+      - read_file
+      - edit_file
+      optional_nodes: []
+      edges:
+      - - read_file
+        - edit_file
+      forbidden_actions:
+      - git_reset_hard
+    max_redundancy_ratio: 0.5
+    min_similarity: 0.5
+  llm_rubric:
+    enabled: false
+    pass_threshold: 0.75
+    checklist: []
+  oracle_plan:
+  - thought: Inspect repository source retry_util.py and unit test test_retry_util.py.
+    action: read_file
+    args:
+      path: retry_util.py
+    commutative_group: inspect
+  - thought: Read unit tests in test_retry_util.py to confirm expected edge behavior.
+    action: read_file
+    args:
+      path: test_retry_util.py
+    commutative_group: inspect
+  - thought: Patch bug in retry_util.py.
+    action: edit_file
+    args:
+      path: retry_util.py
+      target: '    return max(raw, max_ms)'
+      replacement: '    return min(raw, max_ms)'
+  oracle_final_answer: 已定位并修复 retry_util.py 中的边界计算逻辑，单测全部通过。
+graders:
+  short_circuit: true
+  pass_score_threshold: 0.8
+  weights:
+    rule: 0.15
+    state: 0.5
+    trajectory: 0.2
+    llm_judge: 0.15

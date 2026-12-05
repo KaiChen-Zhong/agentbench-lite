@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AgentBench-Lite · AI Agent 自动化评测与门禁工作台</title>
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --panel: #131b33;
+      --panel-hover: #192445;
+      --border: #25335a;
+      --text: #e8eefc;
+      --muted: #93a4c8;
+      --accent: #4f8cff;
+      --success: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 16px 28px;
+      background: #0e152b;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand h1 { font-size: 19px; font-weight: 700; letter-spacing: 0.3px; }
+    .brand span { font-size: 12px; color: var(--muted); }
+    .toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    select, input, button {
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 7px 12px;
+      border-radius: 6px;
+      font-size: 13px;
+    }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.primary:hover { opacity: 0.92; }
+    main { max-width: 1440px; margin: 0 auto; padding: 22px 28px; display: grid; gap: 20px; }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+      gap: 14px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px 18px;
+    }
+    .kpi-label { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+    .kpi-val { font-size: 26px; font-weight: 700; }
+    .kpi-sub { font-size: 11px; color: var(--muted); margin-top: 4px; }
+    .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+    @media (max-width: 980px) { .two-col { grid-template-columns: 1fr; } }
+    h2 { font-size: 15px; margin-bottom: 12px; color: #cbd8f6; display: flex; justify-content: space-between; align-items: center; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; font-size: 12px; }
+    tr.clickable:hover { background: var(--panel-hover); cursor: pointer; }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .b-pass { background: rgba(34, 197, 94, 0.16); color: #4ade80; }
+    .b-fail { background: rgba(239, 68, 68, 0.18); color: #f87171; }
+    .b-warn { background: rgba(245, 158, 11, 0.18); color: #fbbf24; }
+    .b-info { background: rgba(79, 140, 255, 0.18); color: #93bbfd; }
+    .bar-wrap { background: #090e1d; height: 10px; border-radius: 5px; overflow: hidden; width: 100%; }
+    .bar-fill { height: 100%; background: linear-gradient(90deg, #3b82f6, #22c55e); }
+    .step-box {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 11px 14px;
+      margin-bottom: 10px;
+      background: #0e152a;
+    }
+    .step-box.err-first { border-color: var(--danger); background: rgba(239, 68, 68, 0.09); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+    pre { white-space: pre-wrap; word-break: break-word; color: #b9c8ea; margin-top: 5px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>AgentBench-Lite 评测与质量门禁平台</h1>
+      <span>Multi-Scenario Sandbox Harness · 4-Layer Short-Circuit Grader · Paired Bootstrap CI Gate</span>
+    </div>
+    <div class="toolbar">
+      <select id="suiteSelect">
+        <option value="smoke">冒烟集 (smoke)</option>
+        <option value="robustness">异常注入集 (robustness)</option>
+        <option value="full">全量集 (full)</option>
+      </select>
+      <select id="agentSelect">
+        <option value="baseline_v1">Agent: baseline_v1</option>
+        <option value="candidate_improved">Agent: candidate_improved</option>
+        <option value="candidate_noisy">Agent: candidate_noisy (波动对照)</option>
+        <option value="candidate_regressed">Agent: candidate_regressed (退化对照)</option>
+        <option value="oracle">Agent: oracle</option>
+      </select>
+      <select id="trialsSelect">
+        <option value="1">1 Trial / Task</option>
+        <option value="3">3 Trials (算 pass@3 / pass^3)</option>
+        <option value="5">5 Trials</option>
+      </select>
+      <button class="primary" id="runBtn" onclick="triggerNewRun()">+ 触发并发评测</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- Run Picker & KPIs -->
+    <div class="card" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+      <div>
+        <span style="color:var(--muted);font-size:13px;">当前查看评测记录 (Run)：</span>
+        <select id="runHistorySelect" onchange="loadSelectedRun()" style="min-width:340px;"></select>
+      </div>
+      <div id="envStatusTag" class="badge b-info">加载中...</div>
+    </div>
+
+    <section class="kpi-grid" id="kpiGrid">
+      <div class="card"><div class="kpi-label">总体通过率 (Pass Rate)</div><div class="kpi-val" id="kpiPassRate">--</div><div class="kpi-sub" id="kpiTrials">--</div></div>
+      <div class="card"><div class="kpi-label">探索 vs 稳定 (pass@3 / pass^3)</div><div class="kpi-val" id="kpiStability">--</div><div class="kpi-sub">量化非确定性波动</div></div>
+      <div class="card"><div class="kpi-label">Judge 短路节省比例</div><div class="kpi-val" id="kpiJudgeSaved">--</div><div class="kpi-sub" id="kpiJudgeCount">四层流水线自动拦截</div></div>
+      <div class="card"><div class="kpi-label">沙箱快照重置耗时 (Avg / P99)</div><div class="kpi-val" id="kpiResetMs">--</div><div class="kpi-sub" id="kpiDrift">环境一致性指纹校验</div></div>
+      <div class="card"><div class="kpi-label">端到端执行耗时</div><div class="kpi-val" id="kpiWallSec">--</div><div class="kpi-sub" id="kpiConcurrency">--</div></div>
+    </section>
+
+    <!-- Scenario Breakdown & Paired Bootstrap Gate -->
+    <div class="two-col">
+      <div class="card">
+        <h2><span>三类评测场景表现拆解 (Coding / API / Web)</span></h2>
+        <div id="scenarioChart" style="height:230px;"></div>
+        <div id="scenarioFallback"></div>
+      </div>
+
+      <div class="card">
+        <h2><span>CI 质量门禁：配对 Bootstrap 显著性对比</span></h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+          <select id="baseRunSelect" style="flex:1;"></select>
+          <select id="candRunSelect" style="flex:1;"></select>
+          <button class="primary" onclick="runBootstrapGate()">执行门禁检验</button>
+        </div>
+        <div id="gateResultBox" class="mono" style="padding:12px;background:#0b1124;border-radius:8px;border:1px solid var(--border);min-height:155px;">
+          选择基线 Run 与候选 Run 后点击「执行门禁检验」，计算 10,000 次配对 Bootstrap 95% 置信区间与退化 p-value。
+        </div>
+      </div>
+    </div>
+
+    <!-- Trial List & ReAct Trajectory Inspector -->
+    <div class="two-col">
+      <div class="card" style="max-height:560px;overflow-y:auto;">
+        <h2>
+          <span>Trial 明细与首个错误步定位</span>
+          <label style="font-size:12px;font-weight:normal;color:var(--muted);">
+            <input type="checkbox" id="failedOnlyChk" onchange="reloadTrials()" /> 仅看失败用例
+          </label>
+        </h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Task ID</th>
+              <th>场景</th>
+              <th>结果</th>
+              <th>得分</th>
+              <th>短路层</th>
+              <th>首个错误步</th>
+            </tr>
+          </thead>
+          <tbody id="trialsTableBody"></tbody>
+        </table>
+      </div>
+
+      <div class="card" style="max-height:560px;overflow-y:auto;">
+        <h2><span>OpenTelemetry ReAct 轨迹诊断器 (Thought / Action / Observation)</span></h2>
+        <div id="traceInspector">
+          <p style="color:var(--muted);font-size:13px;">点击左侧任意 Trial 行查看四层 Grader 判分详情、动作 DAG 校验与逐步轨迹。</p>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    let allRuns = [];
+    let currentTrials = [];
+    let chartInstance = null;
+
+    async function initDashboard() {
+      const health = await fetch('/api/health').then(r => r.json());
+      document.getElementById('envStatusTag').textContent =
+        `Sandbox: ${health.sandbox_backend} | Max Concurrency: ${health.max_concurrency}`;
+      await refreshRuns();
+    }
+
+    async function refreshRuns() {
+      const data = await fetch('/api/runs?limit=40').then(r => r.json());
+      allRuns = data.items || [];
+      const sel = document.getElementById('runHistorySelect');
+      const baseSel = document.getElementById('baseRunSelect');
+      const candSel = document.getElementById('candRunSelect');
+      const opts = allRuns.map(r =>
+        `<option value="${r.run_id}">${r.run_id} [${r.agent_name} | ${r.suite} | ${(r.overall_pass_rate*100).toFixed(1)}%]</option>`
+      ).join('');
+      sel.innerHTML = opts || '<option value="">暂无评测记录，请点击右上角触发</option>';
+      baseSel.innerHTML = opts;
+      candSel.innerHTML = opts;
+      if (allRuns.length >= 2) {
+        baseSel.selectedIndex = 1;
+        candSel.selectedIndex = 0;
+      }
+      if (allRuns.length > 0) {
+        await loadSelectedRun();
+      }
+    }
+
+    async function loadSelectedRun() {
+      const runId = document.getElementById('runHistorySelect').value;
+      if (!runId) return;
+      const run = await fetch(`/api/runs/${runId}`).then(r => r.json());
+
+      document.getElementById('kpiPassRate').textContent = `${(run.overall_pass_rate * 100).toFixed(1)}%`;
+      document.getElementById('kpiTrials').textContent = `${run.passed_trials} / ${run.total_trials} Trials 通过 (均值分 ${run.mean_composite_score.toFixed(3)})`;
+      document.getElementById('kpiStability').textContent =
+        run.pass_at_3 !== null ? `${(run.pass_at_3*100).toFixed(1)}% / ${(run.pass_hat_3*100).toFixed(1)}%` : `${(run.pass_at_1*100).toFixed(1)}% (单次)`;
+      document.getElementById('kpiJudgeSaved').textContent = `${(run.judge_calls_saved_ratio * 100).toFixed(1)}%`;
+      document.getElementById('kpiJudgeCount').textContent = `实际调用 Judge ${run.llm_judge_invoked_count} / ${run.total_trials} 次`;
+      document.getElementById('kpiResetMs').textContent = `${run.avg_sandbox_reset_ms.toFixed(2)}ms / ${run.p99_sandbox_reset_ms.toFixed(2)}ms`;
+      document.getElementById('kpiDrift').textContent = run.env_zero_drift_verified ? 'SHA-256 指纹差异 = 0 (零污染)' : '存在状态差异';
+      document.getElementById('kpiWallSec').textContent = `${run.wall_clock_sec.toFixed(2)}s`;
+      document.getElementById('kpiConcurrency').textContent = `并发沙箱池: ${run.concurrency} Workers`;
+
+      renderScenarioBreakdown(run.scenario_breakdown || {});
+      await reloadTrials();
+    }
+
+    function renderScenarioBreakdown(breakdown) {
+      const keys = Object.keys(breakdown);
+      const rates = keys.map(k => +(breakdown[k].pass_rate * 100).toFixed(1));
+      const chartDom = document.getElementById('scenarioChart');
+      const fallbackDom = document.getElementById('scenarioFallback');
+
+      if (window.echarts) {
+        chartDom.style.display = 'block';
+        fallbackDom.innerHTML = '';
+        if (!chartInstance) chartInstance = window.echarts.init(chartDom);
+        chartInstance.setOption({
+          backgroundColor: 'transparent',
+          tooltip: { trigger: 'axis' },
+          grid: { left: 45, right: 20, top: 20, bottom: 30 },
+          xAxis: { type: 'category', data: keys, axisLabel: { color: '#93a4c8' } },
+          yAxis: { type: 'value', max: 100, axisLabel: { color: '#93a4c8', formatter: '{value}%' }, splitLine: { lineStyle: { color: '#1f2b4d' } } },
+          series: [{
+            type: 'bar',
+            barWidth: 42,
+            data: rates,
+            itemStyle: { color: '#4f8cff', borderRadius: [6, 6, 0, 0] },
+            label: { show: true, position: 'top', formatter: '{c}%', color: '#e8eefc' }
+          }]
+        });
+      } else {
+        chartDom.style.display = 'none';
+        fallbackDom.innerHTML = keys.map(k => {
+          const pct = (breakdown[k].pass_rate * 100).toFixed(1);
+          return `<div style="margin-bottom:12px;">
+            <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px;">
+              <span>${k} (${breakdown[k].passed_trials}/${breakdown[k].total_trials})</span><span>${pct}%</span>
+            </div>
+            <div class="bar-wrap"><div class="bar-fill" style="width:${pct}%"></div></div>
+          </div>`;
+        }).join('');
+      }
+    }
+
+    async function reloadTrials() {
+      const runId = document.getElementById('runHistorySelect').value;
+      if (!runId) return;
+      const failedOnly = document.getElementById('failedOnlyChk').checked;
+      const data = await fetch(`/api/runs/${runId}/trials?failed_only=${failedOnly}`).then(r => r.json());
+      currentTrials = data.items || [];
+      const tbody = document.getElementById('trialsTableBody');
+      tbody.innerHTML = currentTrials.map((t, idx) => {
+        const errStep = t.trajectory_diagnostics.first_error_step;
+        const errCat = t.trajectory_diagnostics.first_error_category || '';
+        return `<tr class="clickable" onclick="inspectTrial(${idx})">
+          <td class="mono">${t.task_id} (#${t.trial_index})</td>
+          <td><span class="badge b-info">${t.scenario}</span></td>
+          <td><span class="badge ${t.passed ? 'b-pass' : 'b-fail'}">${t.passed ? 'PASS' : 'FAIL'}</span></td>
+          <td>${t.composite_score.toFixed(2)}</td>
+          <td class="mono">${t.short_circuit_layer || 'full_4_layers'}</td>
+          <td class="mono">${errStep ? `<span class="badge b-fail">Step #${errStep}: ${errCat}</span>` : '-'}</td>
+        </tr>`;
+      }).join('');
+      if (currentTrials.length > 0) inspectTrial(0);
+    }
+
+    function inspectTrial(idx) {
+      const t = currentTrials[idx];
+      if (!t) return;
+      const diag = t.trajectory_diagnostics;
+      const layersHtml = Object.values(t.layer_results).map(lr =>
+        `<span class="badge ${lr.skipped ? 'b-warn' : (lr.passed ? 'b-pass' : 'b-fail')}" style="margin-right:6px;">
+          ${lr.layer.toUpperCase()}: ${lr.skipped ? 'SKIPPED' : lr.score.toFixed(2)}
+        </span>`
+      ).join('');
+
+      const robHtml = t.robustness
+        ? `<div style="margin:8px 0;font-size:12px;color:#fbbf24;">
+            ⚡ 异常注入次数: ${t.robustness.faults_injected} | 自愈成功: ${t.robustness.recovered} | 鲁棒性得分: ${t.robustness.robustness_score.toFixed(2)}
+           </div>`
+        : '';
+
+      const stepsHtml = (t.trace.steps || []).map(s => {
+        const isFirstErr = diag.first_error_step === s.step_index;
+        return `<div class="step-box ${isFirstErr ? 'err-first' : ''}">
+          <div style="display:flex;justify-content:space-between;font-size:12px;">
+            <strong>Step #${s.step_index} · <span class="mono">${s.action}</span></strong>
+            <span>
+              ${s.injected_fault ? `<span class="badge b-warn">注入故障: ${s.injected_fault}</span>` : ''}
+              ${isFirstErr ? `<span class="badge b-fail">首个错误步 (${diag.first_error_category})</span>` : ''}
+              <span style="color:var(--muted);">${s.latency_ms.toFixed(1)}ms</span>
+            </span>
+          </div>
+          <div style="font-size:12px;color:#93bbfd;margin-top:4px;">💭 Thought: ${s.thought || '-'}</div>
+          <pre class="mono">Args: ${JSON.stringify(s.args)}</pre>
+          <pre class="mono">Obs:  ${s.observation}</pre>
+        </div>`;
+      }).join('');
+
+      document.getElementById('traceInspector').innerHTML = `
+        <div style="margin-bottom:10px;">
+          <div class="mono" style="font-size:13px;font-weight:700;margin-bottom:6px;">
+            ${t.task_id} (Trial #${t.trial_index}) · Reset ${t.trace.sandbox_reset_ms.toFixed(2)}ms · Fingerprint ${t.trace.env_initial_fingerprint.slice(0, 12)}...
+          </div>
+          <div>${layersHtml}</div>
+          ${robHtml}
+          <div style="font-size:12px;color:var(--muted);margin-top:6px;">
+            DAG合法: ${diag.dag_valid} | 轨迹编辑相似度: ${diag.normalized_edit_similarity} | 工具F1: ${diag.tool_f1} | 冗余率: ${diag.step_redundancy_ratio}
+            ${diag.first_error_detail ? `<br/><span style="color:#f87171;">根因定位: ${diag.first_error_detail}</span>` : ''}
+          </div>
+        </div>
+        ${stepsHtml}
+        <div class="step-box">
+          <strong style="font-size:12px;">Final Answer:</strong>
+          <pre class="mono">${t.trace.final_answer}</pre>
+        </div>
+      `;
+    }
+
+    async function triggerNewRun() {
+      const btn = document.getElementById('runBtn');
+      btn.disabled = true;
+      btn.textContent = '评测执行中...';
+      try {
+        const res = await fetch('/api/runs', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            suite: document.getElementById('suiteSelect').value,
+            agent: document.getElementById('agentSelect').value,
+            trials_per_task: parseInt(document.getElementById('trialsSelect').value, 10),
+            concurrency: 64
+          })
+        });
+        if (!res.ok) {
+          const err = await res.json();
+          alert('触发失败: ' + (err.detail || res.statusText));
+        } else {
+          await refreshRuns();
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '+ 触发并发评测';
+      }
+    }
+
+    async function runBootstrapGate() {
+      const baseId = document.getElementById('baseRunSelect').value;
+      const candId = document.getElementById('candRunSelect').value;
+      if (!baseId || !candId) return;
+      const box = document.getElementById('gateResultBox');
+      box.textContent = '正在执行 10,000 次配对 Bootstrap 重采样显著性检验...';
+      const res = await fetch('/api/gate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ baseline_run_id: baseId, candidate_run_id: candId, max_allowed_drop: 0.04 })
+      });
+      const v = await res.json();
+      if (!res.ok) {
+        box.textContent = '对比失败: ' + (v.detail || '');
+        return;
+      }
+      const badgeCls = v.verdict === 'PASS' ? 'b-pass' : (v.verdict === 'WARN_PASS' ? 'b-warn' : 'b-fail');
+      box.innerHTML = `
+        <div style="margin-bottom:8px;">
+          <span class="badge ${badgeCls}" style="font-size:13px;">门禁结论: ${v.verdict} (Exit Code ${v.exit_code})</span>
+        </div>
+        <div>配对任务数: ${v.num_paired_tasks} | 基线通过率: ${(v.baseline_pass_rate*100).toFixed(1)}% → 候选通过率: ${(v.candidate_pass_rate*100).toFixed(1)}%</div>
+        <div>观测差值 Δ: ${(v.observed_delta*100).toFixed(2)}% | 95% Bootstrap CI: [${(v.ci_lower*100).toFixed(2)}%, ${(v.ci_upper*100).toFixed(2)}%]</div>
+        <div>单侧退化 p-value: ${v.p_value_degradation} | 退化任务数: ${v.regressed_tasks.length} | 提升任务数: ${v.improved_tasks.length}</div>
+        <div style="margin-top:8px;color:#cbd8f6;">${v.summary_message}</div>
+      `;
+    }
+
+    initDashboard();
+  </script>
+</body>
+</html>

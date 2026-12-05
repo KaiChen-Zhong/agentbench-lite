@@ -1,0 +1,238 @@
+{
+  "generated_at": "2026-12-01 20:31:07",
+  "suite_counts": {
+    "smoke": 50,
+    "robustness": 30,
+    "full": 500
+  },
+  "concurrency_experiment": {
+    "smoke_50_seq_1_worker_sec": 2.729,
+    "smoke_50_conc_64_workers_sec": 0.675,
+    "smoke_50_speedup_x": 4.04,
+    "full_500_conc_64_workers_sec": 5.543,
+    "avg_sandbox_reset_ms": 1.368,
+    "p99_sandbox_reset_ms": 4.599
+  },
+  "reproducibility_and_stability": {
+    "trials_per_task": 5,
+    "total_trials": 250,
+    "env_zero_drift_verified": true,
+    "pass_at_1": 0.848,
+    "pass_at_3": 0.994,
+    "pass_at_5": 1.0,
+    "pass_hat_3": 0.68,
+    "pass_hat_5": 0.5929
+  },
+  "grader_short_circuit_ablation_500": {
+    "no_short_circuit_judge_calls": 500,
+    "with_short_circuit_judge_calls": 129,
+    "judge_calls_saved_ratio": 0.742,
+    "pass_fail_agreement_with_full_judge": 1.0
+  },
+  "fault_injection_robustness": {
+    "resilient_agent_pass_rate": 0.6667,
+    "resilient_agent_robustness_score": 0.75,
+    "fragile_agent_pass_rate": 0.0,
+    "fragile_agent_robustness_score": 0.2683
+  },
+  "ci_gate_and_monte_carlo": {
+    "gate_noisy_pr": {
+      "verdict": "PASS",
+      "exit_code": 0,
+      "baseline_run_id": "baseline_smoke_main",
+      "candidate_run_id": "candidate_smoke_noisy_pr",
+      "num_paired_tasks": 50,
+      "baseline_pass_rate": 0.76,
+      "candidate_pass_rate": 0.86,
+      "observed_delta": 0.1,
+      "ci_lower": -0.02,
+      "ci_upper": 0.22,
+      "confidence_level": 0.95,
+      "p_value_degradation": 0.9719,
+      "max_allowed_drop": 0.04,
+      "statistically_significant_regression": false,
+      "hard_redline_violations": [],
+      "regressed_tasks": [
+        {
+          "task_id": "smoke_api_010",
+          "baseline": 1.0,
+          "candidate": 0.0,
+          "delta": -1.0
+        },
+        {
+          "task_id": "smoke_coding_003",
+          "baseline": 1.0,
+          "candidate": 0.0,
+          "delta": -1.0
+        }
+      ],
+      "improved_tasks": [
+        {
+          "task_id": "smoke_api_001",
+          "baseline": 0.0,
+          "candidate": 1.0,
+          "delta": 1.0
+        },
+        {
+          "task_id": "smoke_api_008",
+          "baseline": 0.0,
+          "candidate": 1.0,
+          "delta": 1.0
+        },
+        {
+          "task_id": "smoke_coding_001",
+          "baseline": 0.0,
+          "candidate": 1.0,
+          "delta": 1.0
+        },
+        {
+          "task_id": "smoke_coding_011",
+          "baseline": 0.0,
+          "candidate": 1.0,
+          "delta": 1.0
+        },
+        {
+          "task_id": "smoke_coding_013",
+          "baseline": 0.0,
+          "candidate": 1.0,
+          "delta": 1.0
+        },
+        {
+          "task_id": "smoke_coding_014",
+          "baseline": 0.0,
+          "candidate": 1.0,
+          "delta": 1.0
+        },
+        {
+          "task_id": "smoke_web_006",
+          "baseline": 0.0,
+          "candidate": 1.0,
+          "delta": 1.0
+        }
+      ],
+      "summary_message": "PASS: No regression (+10.00%, 95% CI=[-2.00%, +22.00%])."
+    },
+    "gate_regressed_pr": {
+      "verdict": "BLOCK",
+      "exit_code": 1,
+      "baseline_run_id": "baseline_smoke_main",
+      "candidate_run_id": "candidate_smoke_regressed_pr",
+      "num_paired_tasks": 50,
+      "baseline_pass_rate": 0.76,
+      "candidate_pass_rate": 0.6,
+      "observed_delta": -0.16,
+      "ci_lower": -0.26,
+      "ci_upper": -0.06,
+      "confidence_level": 0.95,
+      "p_value_degradation": 0.0,
+      "max_allowed_drop": 0.04,
+      "statistically_significant_regression": true,
+      "hard_redline_violations": [],
+      "regressed_tasks": [
+        {
+          "task_id": "smoke_api_004",
+          "baseline": 1.0,
+          "candidate": 0.0,
+          "delta": -1.0
+        },
+        {
+          "task_id": "smoke_api_005",
+          "baseline": 1.0,
+          "candidate": 0.0,
+          "delta": -1.0
+        },
+        {
+          "task_id": "smoke_api_011",
+          "baseline": 1.0,
+          "candidate": 0.0,
+          "delta": -1.0
+        },
+        {
+          "task_id": "smoke_coding_004",
+          "baseline": 1.0,
+          "candidate": 0.0,
+          "delta": -1.0
+        },
+        {
+          "task_id": "smoke_coding_012",
+          "baseline": 1.0,
+          "candidate": 0.0,
+          "delta": -1.0
+        },
+        {
+          "task_id": "smoke_web_001",
+          "baseline": 1.0,
+          "candidate": 0.0,
+          "delta": -1.0
+        },
+        {
+          "task_id": "smoke_web_005",
+          "baseline": 1.0,
+          "candidate": 0.0,
+          "delta": -1.0
+        },
+        {
+          "task_id": "smoke_web_012",
+          "baseline": 1.0,
+          "candidate": 0.0,
+          "delta": -1.0
+        }
+      ],
+      "improved_tasks": [],
+      "summary_message": "BLOCKED: Statistically significant regression detected! Delta=-16.00%, 95% CI=[-26.00%, -6.00%], p=0.0000."
+    },
+    "gate_improved_pr": {
+      "verdict": "PASS",
+      "exit_code": 0,
+      "baseline_run_id": "baseline_smoke_main",
+      "candidate_run_id": "candidate_smoke_improved_pr",
+      "num_paired_tasks": 50,
+      "baseline_pass_rate": 0.76,
+      "candidate_pass_rate": 0.84,
+      "observed_delta": 0.08,
+      "ci_lower": 0.02,
+      "ci_upper": 0.16,
+      "confidence_level": 0.95,
+      "p_value_degradation": 1.0,
+      "max_allowed_drop": 0.04,
+      "statistically_significant_regression": false,
+      "hard_redline_violations": [],
+      "regressed_tasks": [],
+      "improved_tasks": [
+        {
+          "task_id": "smoke_api_000",
+          "baseline": 0.0,
+          "candidate": 1.0,
+          "delta": 1.0
+        },
+        {
+          "task_id": "smoke_api_016",
+          "baseline": 0.0,
+          "candidate": 1.0,
+          "delta": 1.0
+        },
+        {
+          "task_id": "smoke_coding_008",
+          "baseline": 0.0,
+          "candidate": 1.0,
+          "delta": 1.0
+        },
+        {
+          "task_id": "smoke_web_006",
+          "baseline": 0.0,
+          "candidate": 1.0,
+          "delta": 1.0
+        }
+      ],
+      "summary_message": "PASS: No regression (+8.00%, 95% CI=[+2.00%, +16.00%])."
+    },
+    "monte_carlo_1000_runs": {
+      "num_tasks": 50,
+      "num_simulations": 1000,
+      "naive_false_positive_rate": 0.393,
+      "bootstrap_false_positive_rate": 0.016,
+      "naive_true_positive_rate": 0.994,
+      "bootstrap_true_positive_rate": 0.726
+    }
+  }
+}

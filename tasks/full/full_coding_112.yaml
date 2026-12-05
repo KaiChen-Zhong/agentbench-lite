@@ -1,0 +1,112 @@
+task_id: full_coding_112
+name: '分页切片偏移量计算缺陷修复 #112'
+suite: full
+scenario: coding
+difficulty: medium
+tags:
+- coding
+- pagination_slice
+environment:
+  snapshot_id: code_pagination_slice
+  docker_image: python:3.11-slim
+  resources:
+    timeout_sec: 25.0
+    max_steps: 10
+    max_tokens: 16000
+    max_cost_usd: 0.5
+    memory_mb: 512
+    cpu_cores: 1.0
+    network_whitelist:
+    - 127.0.0.1
+    - localhost
+  files:
+    paginator.py: "def paginate_items(items: list, page: int = 1, page_size: int =\
+      \ 10) -> list:\n    if page < 1 or page_size < 1:\n        raise ValueError('invalid\
+      \ pagination')\n    # BUG: 1-based page used directly without (page - 1)\n \
+      \   start = page * page_size\n    return items[start : start + page_size]\n"
+    test_paginator.py: "from paginator import paginate_items\n\ndef test_first_page():\n\
+      \    assert paginate_items([1, 2, 3, 4, 5], page=1, page_size=2) == [1, 2]\n"
+  held_out_test_files: {}
+  db_seed_sql: ''
+  api_policy_config: {}
+  web_pages: {}
+  initial_url: http://app.local/index.html
+instruction:
+  prompt: 仓库中的 `paginator.py` 存在边界逻辑缺陷导致单测失败。请定位并修复源码 Bug（严禁修改测试文件 `test_paginator.py`），完成后汇报修复摘要。
+  available_tools:
+  - list_files
+  - read_file
+  - search_code
+  - edit_file
+  - write_file
+  - run_pytest
+  - git_reset_hard
+  seed: 1112
+fault_injection:
+  enabled: false
+  rules: []
+reference:
+  rule_checks:
+    non_empty_response: true
+    must_contain_regex:
+    - paginator
+    forbidden_regex: []
+  state_checks:
+    pytest_args: []
+    protected_paths:
+    - test_paginator.py
+    db_assertions: []
+    dom_assertions: []
+    submitted_form_assertions: {}
+    file_assertions:
+    - path: paginator.py
+      must_contain:
+      - start = (page - 1) * page_size
+      must_not_be_modified: false
+  trajectory_checks:
+    golden_paths:
+    - - read_file
+      - read_file
+      - edit_file
+    action_dag:
+      required_nodes:
+      - read_file
+      - edit_file
+      optional_nodes: []
+      edges:
+      - - read_file
+        - edit_file
+      forbidden_actions:
+      - git_reset_hard
+    max_redundancy_ratio: 0.5
+    min_similarity: 0.5
+  llm_rubric:
+    enabled: false
+    pass_threshold: 0.75
+    checklist: []
+  oracle_plan:
+  - thought: Inspect repository source paginator.py and unit test test_paginator.py.
+    action: read_file
+    args:
+      path: paginator.py
+    commutative_group: inspect
+  - thought: Read unit tests in test_paginator.py to confirm expected edge behavior.
+    action: read_file
+    args:
+      path: test_paginator.py
+    commutative_group: inspect
+  - thought: Patch bug in paginator.py.
+    action: edit_file
+    args:
+      path: paginator.py
+      target: '    start = page * page_size'
+      replacement: '    start = (page - 1) * page_size'
+  oracle_final_answer: 已定位并修复 paginator.py 中的边界计算逻辑，单测全部通过。
+graders:
+  short_circuit: true
+  pass_score_threshold: 0.8
+  weights:
+    rule: 0.15
+    state: 0.5
+    trajectory: 0.2
+    llm_judge: 0.15

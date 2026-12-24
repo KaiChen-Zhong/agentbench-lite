@@ -1,0 +1,3 @@
+default_agent_model: "openai:deepseek-v4.1-flash"
+fallback_model: "openai:qwen-flash"
+judge_model: "qwen-flash"

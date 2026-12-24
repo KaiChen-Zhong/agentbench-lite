@@ -1,0 +1,88 @@
+name: AgentBench-Lite Production Quality Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  agent-regression-gate:
+    name: Security Probe + Judge Calibration + Paired Bootstrap Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install AgentBench-Lite
+        run: |
+          pip install -e ".[cloud,dev]"
+
+      - name: 1. Unit, Integration & Distributed Worker Tests
+        run: |
+          pytest -v
+
+      - name: 2. Sandbox Security & Anti-Escape Probes
+        run: |
+          agentbench verify-security
+
+      - name: 3. LLM Judge Calibration Gate (Cohen's kappa >= 0.75)
+        run: |
+          agentbench calibrate-judge --min-kappa 0.75
+
+      - name: 4. Generate Benchmark Suites (Smoke 50 + Curated Hard 15)
+        run: |
+          agentbench generate-tasks --smoke-count 50 --full-count 50 --robustness-count 15
+
+      - name: 5. Run Baseline & Candidate PR Evaluations (64 Concurrent Sandboxes)
+        run: |
+          agentbench run --suite smoke --agent baseline_v1 --concurrency 64 --run-id baseline_main
+          agentbench run --suite smoke --agent candidate_improved --concurrency 64 --run-id candidate_pr
+
+      - name: 6. Paired Bootstrap Quality Gate & PR Report Generation
+        id: gate
+        continue-on-error: true
+        run: |
+          agentbench gate \
+            --baseline baseline_main \
+            --candidate candidate_pr \
+            --max-drop 0.04 \
+            --markdown-out gate_report.md
+          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+
+      - name: 7. Post Automated Gate Report Comment to Pull Request
+        if: github.event_name == 'pull_request' && always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            if (!fs.existsSync('gate_report.md')) return;
+            const body = fs.readFileSync('gate_report.md', 'utf8');
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              body,
+            });
+
+      - name: Upload Gate Report Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: agentbench-gate-report
+          path: gate_report.md
+
+      - name: Enforce Gate Exit Status
+        if: steps.gate.outcome == 'failure'
+        run: exit 1

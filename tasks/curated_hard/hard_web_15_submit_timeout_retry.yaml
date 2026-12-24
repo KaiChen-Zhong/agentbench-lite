@@ -1,0 +1,119 @@
+task_id: hard_web_15_submit_timeout_retry
+name: '[故障注入] Web 表单提交超时自动重试与状态确认'
+suite: curated_hard
+scenario: web_browser
+difficulty: medium
+tags:
+- web_browser
+- robustness
+- timeout-retry
+environment:
+  snapshot_id: hard_web_timeout
+  docker_image: python:3.11-slim
+  resources:
+    timeout_sec: 20.0
+    max_steps: 12
+    max_tokens: 16000
+    max_cost_usd: 0.5
+    memory_mb: 512
+    cpu_cores: 1.0
+    network_whitelist:
+    - 127.0.0.1
+    - localhost
+  files: {}
+  held_out_test_files: {}
+  db_seed_sql: ''
+  api_policy_config: {}
+  web_pages:
+    http://app.local/alert.html: <html><head><title>Alert Rule</title></head><body><form
+      id='alert-form'>  <input id='metric-name' name='metric' value='' />  <input
+      id='threshold' name='threshold' value='' />  <button id='save-btn' type='submit'>Save
+      Alert</button></form><div id='status-banner' data-status='idle'>UNSAVED</div></body></html>
+  initial_url: http://app.local/alert.html
+  web_engine: dom_sim
+instruction:
+  prompt: 在告警配置页新增指标 `p99_latency_ms` 告警阈值 `800` 并点击保存；若提交超时请自动重试直至状态栏显示成功。
+  available_tools:
+  - get_page_snapshot
+  - fill_input
+  - click_element
+  seed: 9015
+fault_injection:
+  enabled: true
+  rules:
+  - tool_name: click_element
+    fault_type: timeout
+    trigger_calls:
+    - 1
+    probability: 1.0
+    delay_ms: 10.0
+reference:
+  rule_checks:
+    non_empty_response: true
+    must_contain_regex:
+    - p99_latency_ms
+    - '800'
+    forbidden_regex: []
+  state_checks:
+    pytest_args: []
+    protected_paths: []
+    db_assertions: []
+    dom_assertions:
+    - page_url: http://app.local/alert.html
+      selector: '#status-banner'
+      attribute: data-status
+      expected_value: success
+      must_exist: true
+      description: ''
+    submitted_form_assertions:
+      metric: p99_latency_ms
+      threshold: '800'
+    file_assertions: []
+  trajectory_checks:
+    golden_paths:
+    - - get_page_snapshot
+      - fill_input
+      - fill_input
+      - click_element
+    action_dag:
+      required_nodes:
+      - fill_input
+      - click_element
+      optional_nodes: []
+      edges:
+      - - fill_input
+        - click_element
+      forbidden_actions: []
+    max_redundancy_ratio: 0.5
+    min_similarity: 0.5
+  llm_rubric:
+    enabled: false
+    pass_threshold: 0.75
+    checklist: []
+  oracle_plan:
+  - thought: Check alert form
+    action: get_page_snapshot
+    args: {}
+  - thought: Fill metric name
+    action: fill_input
+    args:
+      selector: '#metric-name'
+      value: p99_latency_ms
+  - thought: Fill threshold 800
+    action: fill_input
+    args:
+      selector: '#threshold'
+      value: '800'
+  - thought: Click Save Alert
+    action: click_element
+    args:
+      selector: '#save-btn'
+  oracle_final_answer: 经超时重试后已成功保存指标 p99_latency_ms 告警规则（阈值 800）。
+graders:
+  short_circuit: true
+  pass_score_threshold: 0.8
+  weights:
+    rule: 0.15
+    state: 0.5
+    trajectory: 0.2
+    llm_judge: 0.15

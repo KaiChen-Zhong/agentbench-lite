@@ -50,6 +50,10 @@ class TrialTraceCollector:
         self.total_prompt_tokens = 0
         self.total_completion_tokens = 0
 
+    @property
+    def total_tokens(self) -> int:
+        return self.total_prompt_tokens + self.total_completion_tokens
+
     @contextmanager
     def start_span(
         self,

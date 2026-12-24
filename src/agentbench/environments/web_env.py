@@ -1,8 +1,9 @@
-"""Web Browser Scenario Environment (stateful DOM tree + form interaction & selector engine)."""
+"""Web Browser Scenario Environment supporting both Instant DOM Sim and Real Playwright Chromium."""
 
 from __future__ import annotations
 
 import json
+import os
 from typing import Any
 
 from bs4 import BeautifulSoup, Tag
@@ -14,7 +15,7 @@ from agentbench.schemas.task import TaskSpec
 
 class WebBrowserEnvironment(BaseTaskEnvironment):
     """
-    Deterministic multi-page DOM interaction engine.
+    Deterministic multi-page DOM interaction engine (`web_engine="dom_sim"`).
 
     Maintains live BeautifulSoup DOM trees per virtual URL, tracks navigation history,
     mutates input/select/checkbox attributes and result banners on click/submit,
@@ -36,6 +37,7 @@ class WebBrowserEnvironment(BaseTaskEnvironment):
     def _flush_state(self) -> None:
         state_file = self.sandbox.root_dir / ".sandbox_dom_terminal.json"
         serialized = {
+            "engine": "dom_sim",
             "current_url": self.current_url,
             "navigation_history": self.navigation_history,
             "submitted_forms": self.submitted_forms,
@@ -117,6 +119,20 @@ class WebBrowserEnvironment(BaseTaskEnvironment):
                 },
                 handler=self._click_element,
             ),
+            "wait_for_selector": ToolDefinition(
+                name="wait_for_selector",
+                description="Wait until a CSS selector becomes visible in the DOM (SPA async rendering).",
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "selector": {"type": "string"},
+                        "timeout_ms": {"type": "integer", "default": 3000},
+                    },
+                    "required": ["selector"],
+                    "additionalProperties": False,
+                },
+                handler=self._wait_for_selector,
+            ),
         }
 
     async def _navigate(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -166,6 +182,13 @@ class WebBrowserEnvironment(BaseTaskEnvironment):
             )
         return {"count": len(elements), "elements": results}
 
+    async def _wait_for_selector(self, args: dict[str, Any]) -> dict[str, Any]:
+        soup = self._current_soup()
+        el = soup.select_one(args["selector"])
+        if el is None:
+            raise TimeoutError(f"Selector '{args['selector']}' did not appear")
+        return {"found": True, "selector": args["selector"], "text": el.get_text(strip=True)[:120]}
+
     async def _fill_input(self, args: dict[str, Any]) -> dict[str, Any]:
         soup = self._current_soup()
         el = soup.select_one(args["selector"])
@@ -202,7 +225,6 @@ class WebBrowserEnvironment(BaseTaskEnvironment):
         if el is None:
             raise ValueError(f"Clickable selector not found: {args['selector']}")
 
-        # 1. Anchor navigation
         if el.name == "a" and el.get("href"):
             href = str(el["href"])
             if href.startswith("/"):
@@ -210,7 +232,6 @@ class WebBrowserEnvironment(BaseTaskEnvironment):
                 href = "/".join(base) + href
             return await self._navigate({"url": href})
 
-        # 2. Form submission or interactive action button
         el["data-clicked"] = "true"
         form = el.find_parent("form")
         if form is not None or el.get("type") == "submit" or "submit" in str(el.get("id", "")):
@@ -233,7 +254,6 @@ class WebBrowserEnvironment(BaseTaskEnvironment):
                     payload[key] = field.get("value", "")
 
             self.submitted_forms.append({"url": self.current_url, "payload": payload})
-            # Update or inject `#status-banner` on page to reflect submission in DOM
             banner = soup.select_one("#status-banner")
             summary_code = f"SUBMITTED_OK:{json.dumps(payload, sort_keys=True, ensure_ascii=False)}"
             if banner is not None:
@@ -251,7 +271,6 @@ class WebBrowserEnvironment(BaseTaskEnvironment):
             self._flush_state()
             return {"status": "submitted", "payload": payload}
 
-        # 3. Custom toggle / action attribute (`data-target-status`)
         target_sel = el.get("data-target")
         if target_sel:
             target_el = soup.select_one(str(target_sel))
@@ -262,3 +281,121 @@ class WebBrowserEnvironment(BaseTaskEnvironment):
 
         self._flush_state()
         return {"status": "clicked", "selector": args["selector"]}
+
+
+class PlaywrightWebBrowserEnvironment(WebBrowserEnvironment):
+    """
+    Real Headless Chromium Web Environment powered by Playwright (`web_engine="playwright"`).
+
+    Intercepts virtual sandbox URLs via `page.route()` so JS-rendered SPAs, async DOM timers,
+    Shadow DOM, and form submit event handlers execute inside real Chromium without hitting external internet.
+    Flushes final serialized live DOM & captured screenshot into `.sandbox_dom_terminal.json` for StateGrader.
+    """
+
+    def __init__(
+        self,
+        task: TaskSpec,
+        sandbox: BaseSandbox,
+        playwright_page: Any | None = None,
+    ) -> None:
+        self._pw_manager: Any | None = None
+        self._browser: Any | None = None
+        self._page: Any | None = playwright_page
+        self._live_pages_html: dict[str, str] = dict(task.environment.web_pages)
+        super().__init__(task, sandbox)
+
+    async def _ensure_page(self) -> Any:
+        if self._page is not None:
+            return self._page
+        try:
+            from playwright.async_api import async_playwright
+        except ImportError as exc:
+            raise RuntimeError(
+                "Playwright is not installed. Run `pip install playwright && playwright install chromium` "
+                "or set web_engine='dom_sim'."
+            ) from exc
+
+        self._pw_manager = await async_playwright().start()
+        self._browser = await self._pw_manager.chromium.launch(headless=True)
+        context = await self._browser.new_context(viewport={"width": 1280, "height": 800})
+        page = await context.new_page()
+
+        # Route virtual sandbox URLs deterministically to local HTML fixtures; block all unauthorized external traffic
+        async def _route_handler(route: Any) -> None:
+            url = route.request.url
+            if url in self._live_pages_html:
+                await route.fulfill(status=200, content_type="text/html; charset=utf-8", body=self._live_pages_html[url])
+            else:
+                await route.abort("blockedbyclient")
+
+        await page.route("**/*", _route_handler)
+        self._page = page
+        if self.current_url:
+            await page.goto(self.current_url, wait_until="domcontentloaded")
+        return page
+
+    async def _sync_from_playwright(self, page: Any) -> None:
+        html = await page.content()
+        url = page.url or self.current_url
+        self.current_url = url
+        self._live_pages_html[url] = html
+        self.pages[url] = BeautifulSoup(html, "html.parser")
+        state_file = self.sandbox.root_dir / ".sandbox_dom_terminal.json"
+        serialized = {
+            "engine": "playwright",
+            "current_url": self.current_url,
+            "navigation_history": self.navigation_history,
+            "submitted_forms": self.submitted_forms,
+            "pages": self._live_pages_html,
+        }
+        state_file.write_text(json.dumps(serialized, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    async def _navigate(self, args: dict[str, Any]) -> dict[str, Any]:
+        page = await self._ensure_page()
+        url = args["url"]
+        await page.goto(url, wait_until="domcontentloaded")
+        self.navigation_history.append(url)
+        await self._sync_from_playwright(page)
+        return {"url": url, "title": await page.title(), "status": 200, "engine": "playwright"}
+
+    async def _fill_input(self, args: dict[str, Any]) -> dict[str, Any]:
+        page = await self._ensure_page()
+        await page.fill(args["selector"], args["value"])
+        await self._sync_from_playwright(page)
+        return {"status": "filled", "selector": args["selector"], "value": args["value"]}
+
+    async def _select_option(self, args: dict[str, Any]) -> dict[str, Any]:
+        page = await self._ensure_page()
+        await page.select_option(args["selector"], args["value"])
+        await self._sync_from_playwright(page)
+        return {"status": "selected", "selector": args["selector"], "value": args["value"]}
+
+    async def _wait_for_selector(self, args: dict[str, Any]) -> dict[str, Any]:
+        page = await self._ensure_page()
+        timeout_ms = int(args.get("timeout_ms", 3000))
+        await page.wait_for_selector(args["selector"], timeout=timeout_ms)
+        await self._sync_from_playwright(page)
+        return {"found": True, "selector": args["selector"]}
+
+    async def _click_element(self, args: dict[str, Any]) -> dict[str, Any]:
+        page = await self._ensure_page()
+        await page.click(args["selector"])
+        await self._sync_from_playwright(page)
+        return {"status": "clicked", "selector": args["selector"]}
+
+    async def close(self) -> None:
+        if self._browser is not None:
+            await self._browser.close()
+            self._browser = None
+        if self._pw_manager is not None:
+            await self._pw_manager.stop()
+            self._pw_manager = None
+
+
+def resolve_web_environment(task: TaskSpec, sandbox: BaseSandbox) -> WebBrowserEnvironment:
+    """Choose Playwright Chromium or instant DOM simulator based on TaskSpec / env override."""
+    override = os.getenv("AGENTBENCH_WEB_ENGINE", "").strip().lower()
+    engine = override or task.environment.web_engine
+    if engine == "playwright":
+        return PlaywrightWebBrowserEnvironment(task, sandbox)
+    return WebBrowserEnvironment(task, sandbox)

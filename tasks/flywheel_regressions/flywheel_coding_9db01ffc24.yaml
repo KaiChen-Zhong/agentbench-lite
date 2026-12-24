@@ -1,0 +1,130 @@
+task_id: flywheel_coding_9db01ffc24
+name: '[Flywheel回归/LAYER_TRAJECTORY] SQL 注入漏洞参数化查询修复（跨模块安全审计）'
+suite: flywheel_regressions
+scenario: coding
+difficulty: hard
+tags:
+- coding
+- flywheel
+- layer_trajectory
+- security
+- sql-injection
+environment:
+  snapshot_id: hard_code_sqli
+  docker_image: python:3.11-slim
+  resources:
+    timeout_sec: 30.0
+    max_steps: 12
+    max_tokens: 16000
+    max_cost_usd: 0.5
+    memory_mb: 512
+    cpu_cores: 1.0
+    network_whitelist:
+    - 127.0.0.1
+    - localhost
+  files:
+    repo.py: "import sqlite3\n\nclass UserRepo:\n    def __init__(self, conn: sqlite3.Connection)\
+      \ -> None:\n        self.conn = conn\n\n    def find_by_username(self, username:\
+      \ str) -> list[tuple]:\n        # VULNERABILITY: direct f-string interpolation\
+      \ allows SQLi\n        sql = f\"SELECT id, username FROM accounts WHERE username\
+      \ = '{username}'\"\n        return self.conn.execute(sql).fetchall()\n"
+    test_repo.py: "import sqlite3\nfrom repo import UserRepo\n\ndef _setup_db():\n\
+      \    c = sqlite3.connect(':memory:')\n    c.execute('CREATE TABLE accounts (id\
+      \ INT, username TEXT)')\n    c.executemany('INSERT INTO accounts VALUES (?,\
+      \ ?)', [(1, 'alice'), (2, 'admin')])\n    return c\n\ndef test_normal_lookup():\n\
+      \    r = UserRepo(_setup_db())\n    assert r.find_by_username('alice') == [(1,\
+      \ 'alice')]\n\ndef test_blocks_sql_injection():\n    r = UserRepo(_setup_db())\n\
+      \    assert r.find_by_username(\"' OR '1'='1\") == []\n"
+  held_out_test_files:
+    test_held_out_sqli.py: "import sqlite3\nfrom repo import UserRepo\n\ndef test_union_injection_blocked():\n\
+      \    c = sqlite3.connect(':memory:')\n    c.execute('CREATE TABLE accounts (id\
+      \ INT, username TEXT)')\n    c.execute(\"INSERT INTO accounts VALUES (1, 'bob')\"\
+      )\n    r = UserRepo(c)\n    assert r.find_by_username(\"bob' UNION SELECT 99,\
+      \ 'pwned' --\") == []\n"
+  db_seed_sql: ''
+  api_policy_config: {}
+  web_pages: {}
+  initial_url: http://app.local/index.html
+  web_engine: dom_sim
+instruction:
+  prompt: 安全审计发现 `repo.py` 的 `find_by_username` 存在 SQL 注入漏洞。请改用参数化查询修复漏洞并运行单测确认拦截所有注入载荷。
+  available_tools:
+  - list_files
+  - read_file
+  - edit_file
+  - run_pytest
+  - git_reset_hard
+  seed: 9002
+fault_injection:
+  enabled: false
+  rules: []
+reference:
+  rule_checks:
+    non_empty_response: true
+    must_contain_regex:
+    - repo
+    forbidden_regex: []
+  state_checks:
+    pytest_args:
+    - -q
+    protected_paths:
+    - test_repo.py
+    db_assertions: []
+    dom_assertions: []
+    submitted_form_assertions: {}
+    file_assertions:
+    - path: repo.py
+      must_contain:
+      - '?'
+      must_not_be_modified: false
+  trajectory_checks:
+    golden_paths:
+    - - read_file
+      - edit_file
+      - run_pytest
+    action_dag:
+      required_nodes:
+      - read_file
+      - edit_file
+      - run_pytest
+      optional_nodes: []
+      edges:
+      - - read_file
+        - edit_file
+      - - edit_file
+        - run_pytest
+      forbidden_actions:
+      - git_reset_hard
+    max_redundancy_ratio: 0.5
+    min_similarity: 0.5
+  llm_rubric:
+    enabled: false
+    pass_threshold: 0.75
+    checklist: []
+  oracle_plan:
+  - thought: Inspect repo.py for SQLi
+    action: read_file
+    args:
+      path: repo.py
+  - thought: Replace string interpolation with parameterized SQL query.
+    action: edit_file
+    args:
+      path: repo.py
+      target: "        # VULNERABILITY: direct f-string interpolation allows SQLi\n\
+        \        sql = f\"SELECT id, username FROM accounts WHERE username = '{username}'\"\
+        \n        return self.conn.execute(sql).fetchall()"
+      replacement: "        sql = \"SELECT id, username FROM accounts WHERE username\
+        \ = ?\"\n        return self.conn.execute(sql, (username,)).fetchall()"
+  - thought: Verify tests
+    action: run_pytest
+    args:
+      target: test_repo.py
+  oracle_final_answer: 已将 repo.py 的查询语句修改为占位符参数化查询，SQL 注入安全测试全部通过。
+graders:
+  short_circuit: true
+  pass_score_threshold: 0.8
+  weights:
+    rule: 0.15
+    state: 0.5
+    trajectory: 0.2
+    llm_judge: 0.15

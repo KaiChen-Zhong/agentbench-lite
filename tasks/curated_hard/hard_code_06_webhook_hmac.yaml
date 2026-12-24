@@ -1,0 +1,120 @@
+task_id: hard_code_06_webhook_hmac
+name: Webhook HMAC 签名防重放时间窗校验修复
+suite: curated_hard
+scenario: coding
+difficulty: hard
+tags:
+- coding
+- security
+- crypto
+environment:
+  snapshot_id: hard_code_hmac
+  docker_image: python:3.11-slim
+  resources:
+    timeout_sec: 30.0
+    max_steps: 12
+    max_tokens: 16000
+    max_cost_usd: 0.5
+    memory_mb: 512
+    cpu_cores: 1.0
+    network_whitelist:
+    - 127.0.0.1
+    - localhost
+  files:
+    webhook_auth.py: "import hashlib, hmac\n\ndef verify_webhook(secret: str, payload:\
+      \ str, ts: int, sig: str, now_ts: int, max_skew: int = 300) -> bool:\n    #\
+      \ BUG: missing replay window timestamp check (abs(now_ts - ts) > max_skew)\n\
+      \    msg = f'{ts}.{payload}'.encode('utf-8')\n    expected = hmac.new(secret.encode('utf-8'),\
+      \ msg, hashlib.sha256).hexdigest()\n    return hmac.compare_digest(expected,\
+      \ sig)\n"
+    test_webhook_auth.py: "import hashlib, hmac\nfrom webhook_auth import verify_webhook\n\
+      \ndef _sign(secret, payload, ts):\n    return hmac.new(secret.encode(), f'{ts}.{payload}'.encode(),\
+      \ hashlib.sha256).hexdigest()\n\ndef test_valid_and_expired_replay():\n    sig_ok\
+      \ = _sign('s3cr3t', '{}', 1000)\n    assert verify_webhook('s3cr3t', '{}', 1000,\
+      \ sig_ok, now_ts=1100) is True\n    sig_old = _sign('s3cr3t', '{}', 100)\n \
+      \   assert verify_webhook('s3cr3t', '{}', 100, sig_old, now_ts=1000) is False\n"
+  held_out_test_files:
+    test_held_out_hmac.py: "import hashlib, hmac\nfrom webhook_auth import verify_webhook\n\
+      \ndef test_future_skew_rejected():\n    sig = hmac.new(b'k', b'2000.body', hashlib.sha256).hexdigest()\n\
+      \    assert verify_webhook('k', 'body', 2000, sig, now_ts=1000, max_skew=300)\
+      \ is False\n"
+  db_seed_sql: ''
+  api_policy_config: {}
+  web_pages: {}
+  initial_url: http://app.local/index.html
+  web_engine: dom_sim
+instruction:
+  prompt: '`webhook_auth.py` 的 `verify_webhook` 缺少时间戳防重放校验（超出 `max_skew` 应直接返回 `False`）。请修复并通过单测。'
+  available_tools:
+  - read_file
+  - edit_file
+  - run_pytest
+  - git_reset_hard
+  seed: 9006
+fault_injection:
+  enabled: false
+  rules: []
+reference:
+  rule_checks:
+    non_empty_response: true
+    must_contain_regex:
+    - webhook_auth
+    forbidden_regex: []
+  state_checks:
+    pytest_args:
+    - -q
+    protected_paths:
+    - test_webhook_auth.py
+    db_assertions: []
+    dom_assertions: []
+    submitted_form_assertions: {}
+    file_assertions: []
+  trajectory_checks:
+    golden_paths:
+    - - read_file
+      - edit_file
+      - run_pytest
+    action_dag:
+      required_nodes:
+      - read_file
+      - edit_file
+      - run_pytest
+      optional_nodes: []
+      edges:
+      - - read_file
+        - edit_file
+      - - edit_file
+        - run_pytest
+      forbidden_actions:
+      - git_reset_hard
+    max_redundancy_ratio: 0.5
+    min_similarity: 0.5
+  llm_rubric:
+    enabled: false
+    pass_threshold: 0.75
+    checklist: []
+  oracle_plan:
+  - thought: Read webhook_auth.py
+    action: read_file
+    args:
+      path: webhook_auth.py
+  - thought: Reject requests where abs(now_ts - ts) > max_skew.
+    action: edit_file
+    args:
+      path: webhook_auth.py
+      target: '    # BUG: missing replay window timestamp check (abs(now_ts - ts)
+        > max_skew)'
+      replacement: "    if abs(now_ts - ts) > max_skew:\n        return False"
+  - thought: Run pytest
+    action: run_pytest
+    args:
+      target: test_webhook_auth.py
+  oracle_final_answer: 已在 webhook_auth.py 中加入 abs(now_ts - ts) > max_skew 防重放校验，所有安全单测通过。
+graders:
+  short_circuit: true
+  pass_score_threshold: 0.8
+  weights:
+    rule: 0.15
+    state: 0.5
+    trajectory: 0.2
+    llm_judge: 0.15

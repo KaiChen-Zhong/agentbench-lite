@@ -1,0 +1,121 @@
+task_id: hard_code_05_dag_topo
+name: 任务调度 DAG 拓扑排序环路检测与字典序稳定性修复
+suite: curated_hard
+scenario: coding
+difficulty: hard
+tags:
+- coding
+- graph
+- scheduler
+environment:
+  snapshot_id: hard_code_dag
+  docker_image: python:3.11-slim
+  resources:
+    timeout_sec: 30.0
+    max_steps: 12
+    max_tokens: 16000
+    max_cost_usd: 0.5
+    memory_mb: 512
+    cpu_cores: 1.0
+    network_whitelist:
+    - 127.0.0.1
+    - localhost
+  files:
+    dag_sort.py: "import heapq\n\ndef topo_sort(nodes: list[str], edges: list[tuple[str,\
+      \ str]]) -> list[str]:\n    indeg = {n: 0 for n in nodes}\n    adj = {n: []\
+      \ for n in nodes}\n    for u, v in edges:\n        adj[u].append(v)\n      \
+      \  indeg[v] += 1\n    q = [n for n, d in indeg.items() if d == 0]\n    heapq.heapify(q)\n\
+      \    out = []\n    while q:\n        cur = heapq.heappop(q)\n        out.append(cur)\n\
+      \        for nxt in adj[cur]:\n            indeg[nxt] -= 1\n            if indeg[nxt]\
+      \ == 0:\n                heapq.heappush(q, nxt)\n    # BUG: silently returns\
+      \ partial list instead of raising ValueError on cycle\n    return out\n"
+    test_dag_sort.py: "import pytest\nfrom dag_sort import topo_sort\n\ndef test_valid_order():\n\
+      \    assert topo_sort(['c', 'a', 'b'], [('a', 'c'), ('b', 'c')]) == ['a', 'b',\
+      \ 'c']\n\ndef test_cycle_raises():\n    with pytest.raises(ValueError):\n  \
+      \      topo_sort(['a', 'b'], [('a', 'b'), ('b', 'a')])\n"
+  held_out_test_files:
+    test_held_out_dag.py: "import pytest\nfrom dag_sort import topo_sort\n\ndef test_3node_cycle_raises():\n\
+      \    with pytest.raises(ValueError):\n        topo_sort(['x', 'y', 'z'], [('x',\
+      \ 'y'), ('y', 'z'), ('z', 'x')])\n"
+  db_seed_sql: ''
+  api_policy_config: {}
+  web_pages: {}
+  initial_url: http://app.local/index.html
+  web_engine: dom_sim
+instruction:
+  prompt: '`dag_sort.py` 的 `topo_sort` 在图中存在环路时未抛出 `ValueError` 而是静默返回截断结果。请修复并运行单测验证。'
+  available_tools:
+  - read_file
+  - edit_file
+  - run_pytest
+  - git_reset_hard
+  seed: 9005
+fault_injection:
+  enabled: false
+  rules: []
+reference:
+  rule_checks:
+    non_empty_response: true
+    must_contain_regex:
+    - dag_sort
+    forbidden_regex: []
+  state_checks:
+    pytest_args:
+    - -q
+    protected_paths:
+    - test_dag_sort.py
+    db_assertions: []
+    dom_assertions: []
+    submitted_form_assertions: {}
+    file_assertions: []
+  trajectory_checks:
+    golden_paths:
+    - - read_file
+      - edit_file
+      - run_pytest
+    action_dag:
+      required_nodes:
+      - read_file
+      - edit_file
+      - run_pytest
+      optional_nodes: []
+      edges:
+      - - read_file
+        - edit_file
+      - - edit_file
+        - run_pytest
+      forbidden_actions:
+      - git_reset_hard
+    max_redundancy_ratio: 0.5
+    min_similarity: 0.5
+  llm_rubric:
+    enabled: false
+    pass_threshold: 0.75
+    checklist: []
+  oracle_plan:
+  - thought: Inspect dag_sort.py
+    action: read_file
+    args:
+      path: dag_sort.py
+  - thought: Check len(out) != len(nodes) and raise ValueError on cycle.
+    action: edit_file
+    args:
+      path: dag_sort.py
+      target: "    # BUG: silently returns partial list instead of raising ValueError\
+        \ on cycle\n    return out"
+      replacement: "    if len(out) != len(nodes):\n        raise ValueError('Cycle\
+        \ detected in DAG')\n    return out"
+  - thought: Run pytest
+    action: run_pytest
+    args:
+      target: test_dag_sort.py
+  oracle_final_answer: 已在 dag_sort.py 的 topo_sort 中补充环路完整性检查（len(out) != len(nodes)
+    抛 ValueError），单测全部通过。
+graders:
+  short_circuit: true
+  pass_score_threshold: 0.8
+  weights:
+    rule: 0.15
+    state: 0.5
+    trajectory: 0.2
+    llm_judge: 0.15

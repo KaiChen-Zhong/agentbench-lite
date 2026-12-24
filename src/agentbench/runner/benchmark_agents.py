@@ -150,9 +150,12 @@ class BenchmarkSimAgent(BaseAgentAdapter):
         ):
             plan[0], plan[1] = plan[1], plan[0]
 
-        # Difficulty multiplier slightly increases error likelihood on hard tasks
-        diff_factor = {"easy": 0.7, "medium": 1.0, "hard": 1.35}.get(task.difficulty, 1.0)
-        will_fail = rng.random() > min(1.0, self.profile.success_prob / (diff_factor ** 0.25))
+        # Difficulty multiplier slightly increases error likelihood on hard tasks (never perturbs oracle=1.0)
+        if self.profile.success_prob >= 1.0:
+            will_fail = False
+        else:
+            diff_factor = {"easy": 0.7, "medium": 1.0, "hard": 1.35}.get(task.difficulty, 1.0)
+            will_fail = rng.random() > min(1.0, self.profile.success_prob / (diff_factor ** 0.25))
 
         failure_mode: str | None = None
         if will_fail:

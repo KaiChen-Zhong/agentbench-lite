@@ -1,17 +1,19 @@
-"""Layer 3 TrajectoryGrader: Action DAG verification, Weighted Edit Distance, Loop Detection & First Error Step."""
+"""Layer 3 TrajectoryGrader: Action DAG, Parameter-Weighted Edit Distance, Loop Detection & First Error Step."""
 
 from __future__ import annotations
 
 import json
+import math
 import time
 from collections import Counter
+from typing import Any
 
 from agentbench.schemas.report import (
     FirstErrorCategory,
     LayerGradeResult,
     TrajectoryDiagnostics,
 )
-from agentbench.schemas.task import TaskSpec
+from agentbench.schemas.task import GoldenStepSpec, TaskSpec
 from agentbench.schemas.trace import AgentTrace, TrajectoryStep
 
 
@@ -20,7 +22,8 @@ class TrajectoryGrader:
     Evaluates multi-step Agent execution traces supporting multiple valid trajectories:
     1. Action Dependency DAG topological partial-order validation
     2. Multiset Tool Selection Precision / Recall / F1
-    3. Normalized Weighted Edit Similarity across Golden Paths
+    3. Parameter-Aware Normalized Weighted Edit Similarity across Golden Paths
+       (cost = 0.0 exact action+args; cost <= 0.4 same action with key_args mismatch; cost = 1.0 different action)
     4. Sliding-window Dead-Loop Detection (1-step repeat & 2-step oscillation)
     5. Exact First-Error-Step root-cause localization
     """
@@ -40,7 +43,10 @@ class TrajectoryGrader:
         effective_steps: list[TrajectoryStep] = [
             s for s in trace.steps if s.injected_fault is None
         ]
-        canonical_all_actions = [fallback_to_primary.get(s.action, s.action) for s in effective_steps]
+        canonical_actual_pairs: list[tuple[str, dict[str, Any]]] = [
+            (fallback_to_primary.get(s.action, s.action), s.args) for s in effective_steps
+        ]
+        canonical_all_actions = [act for act, _ in canonical_actual_pairs]
         canonical_success_steps = [
             (s.step_index, fallback_to_primary.get(s.action, s.action))
             for s in effective_steps
@@ -84,36 +90,47 @@ class TrajectoryGrader:
         loop_start_step = self._detect_dead_loop_start(effective_steps)
         dead_loop_detected = loop_start_step is not None
 
-        # 4. Golden path Edit Distance & Tool Precision/Recall
+        # 4. Golden path Parameter-Weighted Edit Distance & Tool Precision/Recall
+        normalized_golden_paths = [self._normalize_golden_path(gp) for gp in spec.golden_paths]
+        # Auto-enrich string-only golden paths with oracle_plan key_args when exact action list matches
+        if normalized_golden_paths and task.reference.oracle_plan:
+            normalized_golden_paths = self._enrich_with_oracle_args(
+                normalized_golden_paths, task.reference.oracle_plan
+            )
+
         best_sim = 1.0
-        best_gold: list[str] = []
-        if spec.golden_paths:
+        best_gold_names: list[str] = []
+        best_param_acc = 1.0
+
+        if normalized_golden_paths:
             best_sim = -1.0
-            for gp in spec.golden_paths:
-                sim = self._normalized_edit_similarity(canonical_all_actions, gp)
+            for gp in normalized_golden_paths:
+                sim, p_acc = self._weighted_edit_similarity(canonical_actual_pairs, gp)
                 if sim > best_sim:
                     best_sim = sim
-                    best_gold = gp
+                    best_gold_names = [g.action for g in gp]
+                    best_param_acc = p_acc
         elif req_nodes:
-            best_gold = req_nodes
+            best_gold_names = req_nodes
             best_sim = req_coverage
 
-        precision, recall, f1 = self._compute_tool_prf(canonical_all_actions, best_gold)
+        precision, recall, f1 = self._compute_tool_prf(canonical_all_actions, best_gold_names)
 
         # 5. Step Redundancy Ratio
-        optimal_len = len(best_gold) if best_gold else len(canonical_all_actions)
+        optimal_len = len(best_gold_names) if best_gold_names else len(canonical_all_actions)
         if len(canonical_all_actions) > 0 and optimal_len > 0:
             redundancy = max(0.0, (len(canonical_all_actions) - optimal_len) / len(canonical_all_actions))
         else:
             redundancy = 0.0
 
         # 6. First Error Step Localization
+        string_golden_paths = [[g.action for g in gp] for gp in normalized_golden_paths]
         first_err_step, first_err_cat, first_err_detail = self._localize_first_error(
             steps=trace.steps,
             forbidden_set=forbidden_set,
             edge_violation_step=edge_violation_step,
             loop_start_step=loop_start_step,
-            golden_paths=spec.golden_paths,
+            golden_paths=string_golden_paths,
             fallback_to_primary=fallback_to_primary,
             dag_valid=dag_valid,
         )
@@ -126,8 +143,9 @@ class TrajectoryGrader:
             tool_precision=round(precision, 4),
             tool_recall=round(recall, 4),
             tool_f1=round(f1, 4),
+            param_accuracy=round(best_param_acc, 4),
             normalized_edit_similarity=round(best_sim, 4),
-            matched_golden_path=best_gold,
+            matched_golden_path=best_gold_names,
             step_redundancy_ratio=round(redundancy, 4),
             dead_loop_detected=dead_loop_detected,
             first_error_step=first_err_step,
@@ -135,8 +153,13 @@ class TrajectoryGrader:
             first_error_detail=first_err_detail,
         )
 
-        # Composite trajectory score
-        score = 0.45 * (1.0 if dag_valid else 0.5 * req_coverage) + 0.35 * best_sim + 0.20 * f1
+        # Composite trajectory score integrating DAG, Weighted Edit Similarity, Tool F1, and Param Accuracy
+        score = (
+            0.40 * (1.0 if dag_valid else 0.5 * req_coverage)
+            + 0.30 * best_sim
+            + 0.15 * f1
+            + 0.15 * best_param_acc
+        )
         if dead_loop_detected:
             score *= 0.3
         if forbidden_triggered:
@@ -159,7 +182,7 @@ class TrajectoryGrader:
         if dead_loop_detected:
             reasons.append(f"Dead loop starting at step {loop_start_step}")
         if best_sim < spec.min_similarity:
-            reasons.append(f"Trajectory similarity {best_sim:.2f} < {spec.min_similarity:.2f}")
+            reasons.append(f"Weighted trajectory similarity {best_sim:.2f} < {spec.min_similarity:.2f}")
 
         result = LayerGradeResult(
             layer="trajectory",
@@ -172,27 +195,130 @@ class TrajectoryGrader:
         return result, diag
 
     @staticmethod
-    def _normalized_edit_similarity(actual: list[str], golden: list[str]) -> float:
+    def _normalize_golden_path(gp: list[str | GoldenStepSpec]) -> list[GoldenStepSpec]:
+        out: list[GoldenStepSpec] = []
+        for item in gp:
+            if isinstance(item, GoldenStepSpec):
+                out.append(item)
+            elif isinstance(item, dict):
+                out.append(GoldenStepSpec.model_validate(item))
+            else:
+                out.append(GoldenStepSpec(action=str(item), key_args={}))
+        return out
+
+    @staticmethod
+    def _enrich_with_oracle_args(
+        paths: list[list[GoldenStepSpec]],
+        oracle_plan: list[dict[str, Any]],
+    ) -> list[list[GoldenStepSpec]]:
+        """Populate missing key_args on string-only golden paths using unique action args from oracle_plan."""
+        # Map action -> args only if the action appears with a single unambiguous arg dict in oracle_plan
+        oracle_by_action: dict[str, list[dict[str, Any]]] = {}
+        for step in oracle_plan:
+            act = str(step.get("action", ""))
+            args = dict(step.get("args", {}))
+            if act and args:
+                oracle_by_action.setdefault(act, []).append(args)
+
+        enriched: list[list[GoldenStepSpec]] = []
+        for path in paths:
+            new_path: list[GoldenStepSpec] = []
+            for g in path:
+                if g.key_args:
+                    new_path.append(g)
+                elif g.action in oracle_by_action and len(oracle_by_action[g.action]) == 1:
+                    # Only enforce key identifiers/amounts/paths, skip verbose free-text fields
+                    raw_args = oracle_by_action[g.action][0]
+                    filtered = {
+                        k: v
+                        for k, v in raw_args.items()
+                        if k in ("order_id", "user_id", "sku", "quantity", "amount", "path", "url", "selector", "priority")
+                    }
+                    new_path.append(GoldenStepSpec(action=g.action, key_args=filtered))
+                else:
+                    new_path.append(g)
+            enriched.append(new_path)
+        return enriched
+
+    @classmethod
+    def _step_substitution_cost(
+        cls,
+        actual_action: str,
+        actual_args: dict[str, Any],
+        golden: GoldenStepSpec,
+    ) -> tuple[float, float]:
+        """
+        Compute weighted substitution cost in [0.0, 1.0] and argument match ratio in [0.0, 1.0].
+        - Different action name -> cost = 1.0, param_match = 0.0
+        - Same action name, no key_args constraint -> cost = 0.0, param_match = 1.0
+        - Same action name, with key_args -> cost = 0.4 * (1 - matched_keys / total_keys)
+        """
+        if actual_action != golden.action:
+            return 1.0, 0.0
+        if not golden.key_args:
+            return 0.0, 1.0
+        matched = 0
+        for k, exp_v in golden.key_args.items():
+            if k not in actual_args:
+                continue
+            act_v = actual_args[k]
+            if isinstance(exp_v, (int, float)) and isinstance(act_v, (int, float)):
+                if math.isclose(float(act_v), float(exp_v), abs_tol=1e-3):
+                    matched += 1
+            elif str(act_v) == str(exp_v):
+                matched += 1
+        param_match = matched / len(golden.key_args)
+        cost = 0.4 * (1.0 - param_match)
+        return cost, param_match
+
+    @classmethod
+    def _weighted_edit_similarity(
+        cls,
+        actual: list[tuple[str, dict[str, Any]]],
+        golden: list[GoldenStepSpec],
+    ) -> tuple[float, float]:
         if not actual and not golden:
-            return 1.0
+            return 1.0, 1.0
         if not actual or not golden:
-            return 0.0
+            return 0.0, 0.0
+
         n, m = len(actual), len(golden)
-        dp = [[0] * (m + 1) for _ in range(n + 1)]
+        dp: list[list[float]] = [[0.0] * (m + 1) for _ in range(n + 1)]
         for i in range(n + 1):
-            dp[i][0] = i
+            dp[i][0] = float(i)
         for j in range(m + 1):
-            dp[0][j] = j
+            dp[0][j] = float(j)
+
         for i in range(1, n + 1):
+            act_name, act_args = actual[i - 1]
             for j in range(1, m + 1):
-                cost = 0 if actual[i - 1] == golden[j - 1] else 1
+                sub_cost, _ = cls._step_substitution_cost(act_name, act_args, golden[j - 1])
                 dp[i][j] = min(
-                    dp[i - 1][j] + 1,
-                    dp[i][j - 1] + 1,
-                    dp[i - 1][j - 1] + cost,
+                    dp[i - 1][j] + 1.0,
+                    dp[i][j - 1] + 1.0,
+                    dp[i - 1][j - 1] + sub_cost,
                 )
+
+        # Backtrack to compute parameter accuracy over aligned same-tool steps
+        i, j = n, m
+        param_ratios: list[float] = []
+        while i > 0 and j > 0:
+            act_name, act_args = actual[i - 1]
+            sub_cost, p_match = cls._step_substitution_cost(act_name, act_args, golden[j - 1])
+            if math.isclose(dp[i][j], dp[i - 1][j - 1] + sub_cost, abs_tol=1e-6):
+                if act_name == golden[j - 1].action and golden[j - 1].key_args:
+                    param_ratios.append(p_match)
+                i -= 1
+                j -= 1
+            elif math.isclose(dp[i][j], dp[i - 1][j] + 1.0, abs_tol=1e-6):
+                i -= 1
+            else:
+                j -= 1
+
         dist = dp[n][m]
-        return max(0.0, 1.0 - dist / max(n, m))
+        sim = max(0.0, 1.0 - dist / max(n, m))
+        param_acc = (sum(param_ratios) / len(param_ratios)) if param_ratios else 1.0
+        return sim, param_acc
 
     @staticmethod
     def _compute_tool_prf(actual: list[str], golden: list[str]) -> tuple[float, float, float]:
@@ -275,7 +401,6 @@ class TrajectoryGrader:
             candidates.sort(key=lambda item: item[0])
             return candidates[0]
 
-        # If DAG failed due to missing required steps, find earliest divergence from golden prefixes
         if not dag_valid and golden_paths and steps:
             non_fault = [s for s in steps if s.injected_fault is None]
             for pos, s in enumerate(non_fault):

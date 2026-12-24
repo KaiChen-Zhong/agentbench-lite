@@ -1,0 +1,20 @@
+# One-click Public Cloud Demo Deployment Blueprint for Render.com
+services:
+  - type: web
+    name: agentbench-lite-demo
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: AGENTBENCH_SANDBOX_BACKEND
+        value: local
+      - key: AGENTBENCH_MAX_CONCURRENCY
+        value: "16"
+      - key: AGENTBENCH_RATE_LIMIT_RPM
+        value: "60"
+    startCommand: >-
+      sh -c "agentbench generate-tasks --smoke-count 30 --full-count 60 --robustness-count 15 &&
+             agentbench run --suite curated_hard --agent baseline_v1 --concurrency 16 --run-id demo_baseline_hard &&
+             agentbench run --suite curated_hard --agent candidate_regressed --concurrency 16 --run-id demo_regressed_hard &&
+             agentbench serve --host 0.0.0.0 --port ${PORT:-8080}"

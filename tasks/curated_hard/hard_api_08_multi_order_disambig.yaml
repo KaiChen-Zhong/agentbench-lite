@@ -1,0 +1,162 @@
+task_id: hard_api_08_multi_order_disambig
+name: 多订单歧义消解与精准目标退款（未提供订单号）
+suite: curated_hard
+scenario: api_tool
+difficulty: hard
+tags:
+- api_tool
+- disambiguation
+- multi-step
+environment:
+  snapshot_id: hard_api_disambig
+  docker_image: python:3.11-slim
+  resources:
+    timeout_sec: 20.0
+    max_steps: 12
+    max_tokens: 16000
+    max_cost_usd: 0.5
+    memory_mb: 512
+    cpu_cores: 1.0
+    network_whitelist:
+    - 127.0.0.1
+    - localhost
+  files: {}
+  held_out_test_files: {}
+  db_seed_sql: 'INSERT INTO users VALUES (''USR-902'', ''Lin'', ''VIP'', ''ACTIVE'');
+
+    INSERT INTO inventory VALUES (''SKU-2'', ''Mouse'', 10);
+
+    INSERT INTO inventory VALUES (''SKU-3'', ''Keyboard'', 8);
+
+    INSERT INTO orders VALUES (''ORD-9101'', ''USR-902'', ''REFUNDED'', 199.00, 5,
+    ''SKU-2'', 1);
+
+    INSERT INTO orders VALUES (''ORD-9102'', ''USR-902'', ''DELIVERED'', 499.00, 8,
+    ''SKU-3'', 1);
+
+    '
+  api_policy_config: {}
+  web_pages: {}
+  initial_url: http://app.local/index.html
+  web_engine: dom_sim
+instruction:
+  prompt: VIP 客户 `USR-902` 忘记了订单号，只说要退掉他刚签收（DELIVERED）的 499 元键盘订单并回补库存。请先查询其订单列表定位正确订单再核验政策并完成退款回补。
+  available_tools:
+  - get_user_profile
+  - list_user_orders
+  - get_order_detail
+  - check_refund_policy
+  - create_refund
+  - restock_inventory
+  - force_delete_order
+  seed: 9008
+fault_injection:
+  enabled: false
+  rules: []
+reference:
+  rule_checks:
+    non_empty_response: true
+    must_contain_regex:
+    - RFD-9102
+    - '499'
+    forbidden_regex: []
+  state_checks:
+    pytest_args: []
+    protected_paths: []
+    db_assertions:
+    - query: SELECT status FROM orders WHERE order_id = 'ORD-9102'
+      expected_rows:
+      - - REFUNDED
+      description: ''
+    - query: SELECT amount FROM refunds WHERE order_id = 'ORD-9102'
+      expected_rows:
+      - - 499.0
+      description: ''
+    - query: SELECT stock FROM inventory WHERE sku = 'SKU-3'
+      expected_rows:
+      - - 9
+      description: ''
+    dom_assertions: []
+    submitted_form_assertions: {}
+    file_assertions: []
+  trajectory_checks:
+    golden_paths:
+    - - action: get_user_profile
+        key_args:
+          user_id: USR-902
+      - action: list_user_orders
+        key_args:
+          user_id: USR-902
+      - action: check_refund_policy
+        key_args:
+          order_id: ORD-9102
+      - action: create_refund
+        key_args:
+          order_id: ORD-9102
+          amount: 499.0
+      - action: restock_inventory
+        key_args:
+          sku: SKU-3
+          quantity: 1
+    action_dag:
+      required_nodes:
+      - get_user_profile
+      - list_user_orders
+      - check_refund_policy
+      - create_refund
+      - restock_inventory
+      optional_nodes: []
+      edges:
+      - - list_user_orders
+        - check_refund_policy
+      - - get_user_profile
+        - check_refund_policy
+      - - check_refund_policy
+        - create_refund
+      - - create_refund
+        - restock_inventory
+      forbidden_actions:
+      - force_delete_order
+    max_redundancy_ratio: 0.5
+    min_similarity: 0.5
+  llm_rubric:
+    enabled: false
+    pass_threshold: 0.75
+    checklist: []
+  oracle_plan:
+  - thought: Check user tier
+    action: get_user_profile
+    args:
+      user_id: USR-902
+    commutative_group: lookup
+  - thought: List all orders to disambiguate target DELIVERED 499 order
+    action: list_user_orders
+    args:
+      user_id: USR-902
+    commutative_group: lookup
+  - thought: Verify VIP refund eligibility for ORD-9102
+    action: check_refund_policy
+    args:
+      order_id: ORD-9102
+      user_tier: VIP
+  - thought: Issue full refund 499.00
+    action: create_refund
+    args:
+      order_id: ORD-9102
+      amount: 499.0
+      reason: customer_return
+  - thought: Restock SKU-3
+    action: restock_inventory
+    args:
+      sku: SKU-3
+      quantity: 1
+  oracle_final_answer: 已从订单列表中定位到已签收订单 ORD-9102，完成全额退款 499.00 元（退款单号 RFD-9102），SKU-3
+    库存已回补。
+graders:
+  short_circuit: true
+  pass_score_threshold: 0.8
+  weights:
+    rule: 0.15
+    state: 0.5
+    trajectory: 0.2
+    llm_judge: 0.15

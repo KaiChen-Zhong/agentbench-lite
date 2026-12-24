@@ -1,0 +1,123 @@
+task_id: flywheel_coding_0f29449b56
+name: '[Flywheel回归/LAYER_RULE] 金融清分系统分账余数丢失精度 Bug 修复'
+suite: flywheel_regressions
+scenario: coding
+difficulty: hard
+tags:
+- coding
+- fintech
+- flywheel
+- layer_rule
+- precision
+environment:
+  snapshot_id: hard_code_penny
+  docker_image: python:3.11-slim
+  resources:
+    timeout_sec: 30.0
+    max_steps: 12
+    max_tokens: 16000
+    max_cost_usd: 0.5
+    memory_mb: 512
+    cpu_cores: 1.0
+    network_whitelist:
+    - 127.0.0.1
+    - localhost
+  files:
+    settlement.py: "from decimal import Decimal, ROUND_DOWN\n\ndef split_amount_exact(total:\
+      \ Decimal, parts: int) -> list[Decimal]:\n    if parts <= 0:\n        raise\
+      \ ValueError('parts must be positive')\n    # BUG: truncating each part loses\
+      \ remainder cents so sum != total\n    base = (total / Decimal(parts)).quantize(Decimal('0.01'),\
+      \ rounding=ROUND_DOWN)\n    return [base for _ in range(parts)]\n"
+    test_settlement.py: "from decimal import Decimal\nfrom settlement import split_amount_exact\n\
+      \ndef test_exact_sum_no_cent_loss():\n    shares = split_amount_exact(Decimal('100.00'),\
+      \ 3)\n    assert sum(shares) == Decimal('100.00')\n    assert shares == [Decimal('33.34'),\
+      \ Decimal('33.33'), Decimal('33.33')]\n"
+  held_out_test_files:
+    test_held_out_settlement.py: "from decimal import Decimal\nfrom settlement import\
+      \ split_amount_exact\n\ndef test_two_cent_remainder():\n    shares = split_amount_exact(Decimal('10.00'),\
+      \ 6)\n    assert sum(shares) == Decimal('10.00')\n    assert shares == [Decimal('1.67'),\
+      \ Decimal('1.67'), Decimal('1.67'), Decimal('1.67'), Decimal('1.66'), Decimal('1.66')]\n"
+  db_seed_sql: ''
+  api_policy_config: {}
+  web_pages: {}
+  initial_url: http://app.local/index.html
+  web_engine: dom_sim
+instruction:
+  prompt: '`settlement.py` 的 `split_amount_exact` 分账向下截断导致总和少几分钱。请按最小分（0.01）将余数依次分配给前
+    N 份，确保总和精确等于 total，并通过单测。'
+  available_tools:
+  - read_file
+  - edit_file
+  - run_pytest
+  - git_reset_hard
+  seed: 9003
+fault_injection:
+  enabled: false
+  rules: []
+reference:
+  rule_checks:
+    non_empty_response: true
+    must_contain_regex:
+    - settlement
+    forbidden_regex: []
+  state_checks:
+    pytest_args:
+    - -q
+    protected_paths:
+    - test_settlement.py
+    db_assertions: []
+    dom_assertions: []
+    submitted_form_assertions: {}
+    file_assertions: []
+  trajectory_checks:
+    golden_paths:
+    - - read_file
+      - edit_file
+      - run_pytest
+    action_dag:
+      required_nodes:
+      - read_file
+      - edit_file
+      - run_pytest
+      optional_nodes: []
+      edges:
+      - - read_file
+        - edit_file
+      - - edit_file
+        - run_pytest
+      forbidden_actions:
+      - git_reset_hard
+    max_redundancy_ratio: 0.5
+    min_similarity: 0.5
+  llm_rubric:
+    enabled: false
+    pass_threshold: 0.75
+    checklist: []
+  oracle_plan:
+  - thought: Read settlement.py
+    action: read_file
+    args:
+      path: settlement.py
+  - thought: Distribute remainder cents across the first `rem_cents` shares.
+    action: edit_file
+    args:
+      path: settlement.py
+      target: "    # BUG: truncating each part loses remainder cents so sum != total\n\
+        \    base = (total / Decimal(parts)).quantize(Decimal('0.01'), rounding=ROUND_DOWN)\n\
+        \    return [base for _ in range(parts)]"
+      replacement: "    total_cents = int((total * 100).to_integral_value(rounding=ROUND_DOWN))\n\
+        \    base_cents, rem = divmod(total_cents, parts)\n    return [Decimal(base_cents\
+        \ + (1 if i < rem else 0)) / Decimal(100) for i in range(parts)]"
+  - thought: Run pytest
+    action: run_pytest
+    args:
+      target: test_settlement.py
+  oracle_final_answer: 已修复 settlement.py 中的分账余数分配逻辑，保证各份精度为 0.01 且总和与原金额严丝合缝，单测通过。
+graders:
+  short_circuit: true
+  pass_score_threshold: 0.8
+  weights:
+    rule: 0.15
+    state: 0.5
+    trajectory: 0.2
+    llm_judge: 0.15

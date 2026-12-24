@@ -36,6 +36,7 @@ environment:
       id=''submit-btn'' type=''submit''>Apply Policy</button></form><div id=''status-banner''
       data-status=''idle''>IDLE</div></body></html>'
   initial_url: http://app.local/index.html
+  web_engine: dom_sim
 instruction:
   prompt: 请打开限流配置页 `http://app.local/ratelimit.html`，读取页面目标策略号 `RULE-632`，将 QPS 阈值设为
     `400`，发布环境选择 `staging`，点击提交按钮并汇报配置结果。

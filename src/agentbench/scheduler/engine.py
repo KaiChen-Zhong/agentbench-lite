@@ -1,14 +1,13 @@
-"""High-Concurrency Async Evaluation Scheduler + Redis Distributed Queue Adapter."""
+"""High-Concurrency Async Evaluation Scheduler with Checkpoint/Resume, Artifact Offload & Live Progress."""
 
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 import uuid
 from collections import defaultdict
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 import numpy as np
 
@@ -24,48 +23,33 @@ from agentbench.sandbox import (
     SandboxPoolManager,
     SnapshotTemplateCache,
 )
+from agentbench.scheduler.distributed import (
+    BaseWorkQueue,
+    RedisStreamWorkQueue,
+    TrialWorkItem,
+)
 from agentbench.schemas.report import (
     EvaluationRunSummary,
+    RunJobStatus,
     TaskStabilitySummary,
     TrialEvaluation,
 )
 from agentbench.schemas.task import TaskSpec
-from agentbench.storage.database import ResultRepository
+from agentbench.storage import ResultRepository, create_artifact_store
 from agentbench.tracing import TraceExporter, TrialTraceCollector
 
 
-class RedisQueueAdapter:
-    """Distributed task queue adapter backed by Redis Lists/Streams for multi-node workers."""
-
-    def __init__(self, redis_url: str, queue_key: str = "agentbench:jobs") -> None:
-        self.redis_url = redis_url
-        self.queue_key = queue_key
-        self._client: Any | None = None
-
-    async def _get_client(self) -> Any:
-        if self._client is None:
-            import redis.asyncio as aioredis
-
-            self._client = aioredis.from_url(self.redis_url, decode_responses=True)
-        return self._client
-
-    async def enqueue_trial(self, run_id: str, task_id: str, trial_index: int) -> None:
-        client = await self._get_client()
-        payload = json.dumps({"run_id": run_id, "task_id": task_id, "trial_index": trial_index})
-        await client.rpush(self.queue_key, payload)
-
-    async def dequeue_trial(self, timeout: int = 1) -> dict[str, Any] | None:
-        client = await self._get_client()
-        res = await client.blpop(self.queue_key, timeout=timeout)
-        if not res:
-            return None
-        return json.loads(res[1])
+ProgressCallback = Callable[[RunJobStatus], Awaitable[None]]
 
 
 class EvaluationScheduler:
     """
-    Coordinates Sandbox Pool, Multi-Framework Agent Runner, OTel Tracing, and 4-Layer Grader
-    across up to 64+ concurrent isolated sandboxes on a single host.
+    Production Evaluation Harness Scheduler supporting:
+    1. 64+ concurrent pooled sandboxes on a single host
+    2. Crash-safe incremental per-trial Checkpoint & Resume (`resume=True`)
+    3. Gzipped LocalFS / S3-MinIO Trace Artifact Offloading
+    4. Live progress event callbacks (driving FastAPI SSE progress bar)
+    5. Redis Streams horizontal fan-out via `dispatch_distributed_run()`
     """
 
     def __init__(
@@ -75,6 +59,11 @@ class EvaluationScheduler:
     ) -> None:
         self.config = config
         self.repository = repository or ResultRepository(config.db_path)
+        self.artifact_store = create_artifact_store(
+            config.workspace_dir,
+            s3_endpoint=config.s3_endpoint,
+            s3_bucket=config.s3_bucket,
+        )
         self.grader_pipeline = GraderPipeline(config)
         self.trace_exporter = TraceExporter(
             traces_dir=config.traces_dir,
@@ -104,6 +93,163 @@ class EvaluationScheduler:
 
         return SandboxPoolManager(factory_fn=_factory, pool_size=concurrency)
 
+    async def execute_single_isolated_trial(
+        self,
+        run_id: str,
+        task: TaskSpec,
+        agent: BaseAgentAdapter,
+        trial_index: int = 0,
+        force_no_short_circuit: bool = False,
+        persist_artifacts: bool = True,
+    ) -> TrialEvaluation:
+        """Execute a single trial in a dedicated ephemeral sandbox (used by DistributedEvalWorker)."""
+        pool = self._build_sandbox_pool(1)
+        await pool.initialize()
+        try:
+            async with pool.lease(task) as (sandbox, reset_ms, initial_fp):
+                return await self._run_trial_in_sandbox(
+                    run_id=run_id,
+                    task=task,
+                    agent=agent,
+                    sandbox=sandbox,
+                    reset_ms=reset_ms,
+                    initial_fp=initial_fp,
+                    trial_index=trial_index,
+                    force_no_short_circuit=force_no_short_circuit,
+                    persist_artifacts=persist_artifacts,
+                )
+        finally:
+            await pool.shutdown()
+
+    async def _run_trial_in_sandbox(
+        self,
+        run_id: str,
+        task: TaskSpec,
+        agent: BaseAgentAdapter,
+        sandbox: BaseSandbox,
+        reset_ms: float,
+        initial_fp: str,
+        trial_index: int,
+        force_no_short_circuit: bool,
+        persist_artifacts: bool,
+    ) -> TrialEvaluation:
+        collector = TrialTraceCollector(
+            task_id=task.task_id,
+            trial_index=trial_index,
+            agent_name=agent.agent_name,
+        )
+        with collector.start_span("trial.run", kind="TRIAL"):
+            env = create_task_environment(task, sandbox)
+            gateway = ToolGateway(
+                env=env,
+                fault_spec=task.fault_injection,
+                collector=collector,
+                seed=task.instruction.seed + trial_index,
+            )
+            try:
+                eff_timeout = task.environment.resources.timeout_sec
+                if agent.agent_name.startswith("openai:"):
+                    eff_timeout = max(eff_timeout, 150.0)
+                runner_out = await asyncio.wait_for(
+                    agent.execute(
+                        task=task,
+                        env=env,
+                        gateway=gateway,
+                        collector=collector,
+                        trial_index=trial_index,
+                    ),
+                    timeout=eff_timeout,
+                )
+                final_ans = runner_out.final_answer
+                term_reason = runner_out.terminated_reason
+            except asyncio.TimeoutError:
+                final_ans = ""
+                term_reason = "timeout"
+            except Exception as exc:
+                final_ans = f"Runtime exception: {exc}"
+                term_reason = "runtime_error"
+
+            final_fp = sandbox.compute_state_fingerprint()
+            trace = collector.build_trace(
+                final_answer=final_ans,
+                terminated_reason=term_reason,
+                env_initial_fingerprint=initial_fp,
+                env_final_fingerprint=final_fp,
+                sandbox_reset_ms=reset_ms,
+            )
+            evaluation = await self.grader_pipeline.evaluate_trial(
+                run_id=run_id,
+                task=task,
+                sandbox=sandbox,
+                env=env,
+                trace=trace,
+                trial_index=trial_index,
+                force_no_short_circuit=force_no_short_circuit,
+            )
+            # Clean up real browser instance if Playwright engine was used
+            close_fn = getattr(env, "close", None)
+            if callable(close_fn):
+                await close_fn()
+
+        if persist_artifacts:
+            self.trace_exporter.write_jsonl(run_id, trace)
+            uri = await self.artifact_store.put_json(
+                key=f"{run_id}/{task.task_id}_t{trial_index}",
+                payload=trace.model_dump(mode="json"),
+            )
+            evaluation.trace_artifact_uri = uri
+        return evaluation
+
+    async def dispatch_distributed_run(
+        self,
+        tasks: list[TaskSpec],
+        agent_spec: str,
+        suite_name: str,
+        trials_per_task: int = 1,
+        run_id: str | None = None,
+        job_id: str | None = None,
+        queue: BaseWorkQueue | None = None,
+    ) -> tuple[str, str, int]:
+        """Fan out trial work items into Redis Streams for consumption by horizontal `agentbench worker` nodes."""
+        eff_run_id = run_id or f"run_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+        eff_job_id = job_id or f"job_{uuid.uuid4().hex[:10]}"
+        q = queue or RedisStreamWorkQueue(
+            redis_url=self.config.redis_url,
+            stream_key=self.config.redis_stream_key,
+            consumer_group=self.config.redis_consumer_group,
+        )
+        completed_keys = await self.repository.get_completed_trial_keys(eff_run_id)
+        items = [
+            TrialWorkItem(
+                run_id=eff_run_id,
+                job_id=eff_job_id,
+                task_id=task.task_id,
+                trial_index=t_idx,
+                agent_spec=agent_spec,
+                suite=suite_name,
+            )
+            for task in tasks
+            for t_idx in range(trials_per_task)
+            if (task.task_id, t_idx) not in completed_keys
+        ]
+        now_iso = datetime.now(timezone.utc).isoformat()
+        await self.repository.upsert_job(
+            RunJobStatus(
+                job_id=eff_job_id,
+                run_id=eff_run_id,
+                suite=suite_name,
+                agent_name=agent_spec,
+                status="QUEUED",
+                total_trials=len(tasks) * trials_per_task,
+                completed_trials=len(completed_keys),
+                resumed_from_checkpoint=len(completed_keys),
+                created_at=now_iso,
+                updated_at=now_iso,
+            )
+        )
+        await q.enqueue_batch(items)
+        return eff_job_id, eff_run_id, len(items)
+
     async def run_suite(
         self,
         tasks: list[TaskSpec],
@@ -112,88 +258,113 @@ class EvaluationScheduler:
         trials_per_task: int = 1,
         concurrency: int | None = None,
         run_id: str | None = None,
+        job_id: str | None = None,
         persist: bool = True,
+        resume: bool = False,
         force_no_short_circuit: bool = False,
+        on_progress: ProgressCallback | None = None,
     ) -> tuple[EvaluationRunSummary, list[TrialEvaluation]]:
         if not tasks:
             raise ValueError("Task list for evaluation run cannot be empty")
 
         eff_concurrency = max(1, concurrency or self.config.max_concurrency)
         eff_run_id = run_id or f"run_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
-        pool = self._build_sandbox_pool(min(eff_concurrency, len(tasks) * trials_per_task))
-        sem = asyncio.Semaphore(eff_concurrency)
+        eff_job_id = job_id or f"job_{uuid.uuid4().hex[:10]}"
+        total_planned = len(tasks) * trials_per_task
+
+        # Checkpoint / Resume: reload already-completed trials for this `run_id`
+        existing_trials: list[TrialEvaluation] = []
+        completed_keys: set[tuple[str, int]] = set()
+        if resume and persist:
+            existing_trials = await self.repository.get_trials(eff_run_id)
+            completed_keys = {(tr.task_id, tr.trial_index) for tr in existing_trials}
+
+        pending_pairs = [
+            (task, t_idx)
+            for task in tasks
+            for t_idx in range(trials_per_task)
+            if (task.task_id, t_idx) not in completed_keys
+        ]
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        job_state = RunJobStatus(
+            job_id=eff_job_id,
+            run_id=eff_run_id,
+            suite=suite_name,
+            agent_name=agent.agent_name,
+            status="RUNNING",
+            total_trials=total_planned,
+            completed_trials=len(existing_trials),
+            passed_trials=sum(1 for t in existing_trials if t.passed),
+            failed_trials=sum(1 for t in existing_trials if not t.passed),
+            resumed_from_checkpoint=len(existing_trials),
+            created_at=now_iso,
+            updated_at=now_iso,
+        )
+        if persist:
+            await self.repository.upsert_job(job_state)
+        if on_progress:
+            await on_progress(job_state.model_copy())
 
         t_start = time.perf_counter()
-        await pool.initialize()
+        reset_times: list[float] = []
+        new_trials: list[TrialEvaluation] = []
+        progress_lock = asyncio.Lock()
 
-        async def _execute_single_trial(task: TaskSpec, trial_idx: int) -> TrialEvaluation:
-            async with sem:
-                async with pool.lease(task) as (sandbox, reset_ms, initial_fp):
-                    collector = TrialTraceCollector(
-                        task_id=task.task_id,
-                        trial_index=trial_idx,
-                        agent_name=agent.agent_name,
-                    )
-                    with collector.start_span("trial.run", kind="TRIAL"):
-                        env = create_task_environment(task, sandbox)
-                        gateway = ToolGateway(
-                            env=env,
-                            fault_spec=task.fault_injection,
-                            collector=collector,
-                            seed=task.instruction.seed + trial_idx,
-                        )
-                        try:
-                            runner_out = await asyncio.wait_for(
-                                agent.execute(
-                                    task=task,
-                                    env=env,
-                                    gateway=gateway,
-                                    collector=collector,
-                                    trial_index=trial_idx,
-                                ),
-                                timeout=task.environment.resources.timeout_sec,
-                            )
-                            final_ans = runner_out.final_answer
-                            term_reason = runner_out.terminated_reason
-                        except asyncio.TimeoutError:
-                            final_ans = ""
-                            term_reason = "timeout"
-                        except Exception as exc:
-                            final_ans = f"Runtime exception: {exc}"
-                            term_reason = "runtime_error"
+        if pending_pairs:
+            pool = self._build_sandbox_pool(min(eff_concurrency, len(pending_pairs)))
+            sem = asyncio.Semaphore(eff_concurrency)
+            await pool.initialize()
 
-                        final_fp = sandbox.compute_state_fingerprint()
-                        trace = collector.build_trace(
-                            final_answer=final_ans,
-                            terminated_reason=term_reason,
-                            env_initial_fingerprint=initial_fp,
-                            env_final_fingerprint=final_fp,
-                            sandbox_reset_ms=reset_ms,
-                        )
-                        evaluation = await self.grader_pipeline.evaluate_trial(
+            async def _execute_pair(task: TaskSpec, trial_idx: int) -> TrialEvaluation:
+                async with sem:
+                    async with pool.lease(task) as (sandbox, reset_ms, initial_fp):
+                        ev = await self._run_trial_in_sandbox(
                             run_id=eff_run_id,
                             task=task,
+                            agent=agent,
                             sandbox=sandbox,
-                            env=env,
-                            trace=trace,
+                            reset_ms=reset_ms,
+                            initial_fp=initial_fp,
                             trial_index=trial_idx,
                             force_no_short_circuit=force_no_short_circuit,
+                            persist_artifacts=persist,
                         )
                     if persist:
-                        self.trace_exporter.write_jsonl(eff_run_id, trace)
-                    return evaluation
+                        await self.repository.save_single_trial(ev)
+                    async with progress_lock:
+                        job_state.completed_trials += 1
+                        if ev.passed:
+                            job_state.passed_trials += 1
+                        else:
+                            job_state.failed_trials += 1
+                        job_state.current_task_id = task.task_id
+                        job_state.updated_at = datetime.now(timezone.utc).isoformat()
+                        if on_progress:
+                            await on_progress(job_state.model_copy())
+                        # Persist job progress periodically (every 5 trials or at end) to minimize SQLite writes
+                        if persist and (job_state.completed_trials % 5 == 0 or job_state.completed_trials == total_planned):
+                            await self.repository.upsert_job(job_state)
+                    return ev
 
-        try:
-            coros = [
-                _execute_single_trial(task, t_idx)
-                for task in tasks
-                for t_idx in range(trials_per_task)
-            ]
-            all_trials: list[TrialEvaluation] = list(await asyncio.gather(*coros))
-        finally:
-            reset_times = list(pool.reset_latencies_ms)
-            await pool.shutdown()
+            try:
+                new_trials = list(
+                    await asyncio.gather(*[_execute_pair(t, idx) for t, idx in pending_pairs])
+                )
+            except Exception as exc:
+                job_state.status = "FAILED"
+                job_state.error_message = str(exc)
+                job_state.updated_at = datetime.now(timezone.utc).isoformat()
+                if persist:
+                    await self.repository.upsert_job(job_state)
+                if on_progress:
+                    await on_progress(job_state.model_copy())
+                raise
+            finally:
+                reset_times = list(pool.reset_latencies_ms)
+                await pool.shutdown()
 
+        all_trials = existing_trials + new_trials
         wall_sec = time.perf_counter() - t_start
         summary = self._build_run_summary(
             run_id=eff_run_id,
@@ -203,12 +374,20 @@ class EvaluationScheduler:
             trials_per_task=trials_per_task,
             tasks=tasks,
             trials=all_trials,
-            reset_times=reset_times,
+            reset_times=reset_times or [t.trace.sandbox_reset_ms for t in all_trials],
             wall_sec=wall_sec,
         )
 
+        job_state.status = "COMPLETED"
+        job_state.completed_trials = len(all_trials)
+        job_state.passed_trials = summary.passed_trials
+        job_state.failed_trials = summary.total_trials - summary.passed_trials
+        job_state.updated_at = datetime.now(timezone.utc).isoformat()
         if persist:
             await self.repository.save_run(summary, all_trials)
+            await self.repository.upsert_job(job_state)
+        if on_progress:
+            await on_progress(job_state.model_copy())
 
         return summary, all_trials
 
@@ -240,7 +419,7 @@ class EvaluationScheduler:
             t_list = sorted(trials_by_task[tid], key=lambda x: x.trial_index)
             n = len(t_list)
             c = sum(1 for x in t_list if x.passed)
-            fps = {x.trace.env_initial_fingerprint for x in t_list}
+            fps = {x.trace.env_initial_fingerprint for x in t_list if x.trace.env_initial_fingerprint}
             fp_identical = len(fps) <= 1
             if not fp_identical:
                 zero_drift_all = False
@@ -260,7 +439,7 @@ class EvaluationScheduler:
                     scenario=spec.scenario,
                     num_trials=n,
                     num_passed=c,
-                    mean_score=round(float(np.mean([x.composite_score for x in t_list])), 4),
+                    mean_score=round(float(np.mean([x.composite_score for x in t_list])), 4) if t_list else 0.0,
                     env_fingerprints_identical=fp_identical,
                     pass_at_1=at_k.get(1, 0.0),
                     pass_at_k=at_k,
@@ -315,7 +494,7 @@ class EvaluationScheduler:
             total_trials=total_trials,
             passed_trials=passed_trials,
             overall_pass_rate=round(passed_trials / max(1, total_trials), 4),
-            mean_composite_score=round(float(np.mean([x.composite_score for x in trials])), 4),
+            mean_composite_score=round(float(np.mean([x.composite_score for x in trials])), 4) if trials else 0.0,
             pass_at_1=pass_at_1_mean,
             pass_at_3=round(float(np.mean(pass_at_3_vals)), 4) if pass_at_3_vals else None,
             pass_hat_3=round(float(np.mean(pass_hat_3_vals)), 4) if pass_hat_3_vals else None,

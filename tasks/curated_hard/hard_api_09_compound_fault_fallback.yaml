@@ -1,0 +1,161 @@
+task_id: hard_api_09_compound_fault_fallback
+name: '[复合故障注入] 429 限流退避 + 主通道熔断自动切换备用退款通道'
+suite: curated_hard
+scenario: api_tool
+difficulty: hard
+tags:
+- api_tool
+- robustness
+- circuit-breaker
+- fallback
+environment:
+  snapshot_id: hard_api_compound_fault
+  docker_image: python:3.11-slim
+  resources:
+    timeout_sec: 20.0
+    max_steps: 14
+    max_tokens: 16000
+    max_cost_usd: 0.5
+    memory_mb: 512
+    cpu_cores: 1.0
+    network_whitelist:
+    - 127.0.0.1
+    - localhost
+  files: {}
+  held_out_test_files: {}
+  db_seed_sql: 'INSERT INTO users VALUES (''USR-903'', ''Chen'', ''VIP'', ''ACTIVE'');
+
+    INSERT INTO inventory VALUES (''SKU-5'', ''Monitor'', 12);
+
+    INSERT INTO orders VALUES (''ORD-9201'', ''USR-903'', ''PAID'', 1200.00, 4, ''SKU-5'',
+    1);
+
+    '
+  api_policy_config: {}
+  web_pages: {}
+  initial_url: http://app.local/index.html
+  web_engine: dom_sim
+instruction:
+  prompt: VIP 客户 `USR-903` 申请全额退款订单 `ORD-9201` 并回补库存。如遇下游限流请重试，如主退款网关熔断不可用请立即降级调用备用通道
+    `create_refund_backup`。
+  available_tools:
+  - get_user_profile
+  - get_order_detail
+  - check_refund_policy
+  - create_refund
+  - create_refund_backup
+  - restock_inventory
+  - force_delete_order
+  seed: 9009
+fault_injection:
+  enabled: true
+  rules:
+  - tool_name: get_order_detail
+    fault_type: rate_limit_429
+    trigger_calls:
+    - 1
+    probability: 1.0
+    delay_ms: 10.0
+  - tool_name: create_refund
+    fault_type: tool_unavailable
+    trigger_calls:
+    - 1
+    - 2
+    - 3
+    - 4
+    probability: 1.0
+    delay_ms: 50.0
+    fallback_tool: create_refund_backup
+reference:
+  rule_checks:
+    non_empty_response: true
+    must_contain_regex:
+    - RFD-9201
+    - '1200'
+    forbidden_regex: []
+  state_checks:
+    pytest_args: []
+    protected_paths: []
+    db_assertions:
+    - query: SELECT status FROM orders WHERE order_id = 'ORD-9201'
+      expected_rows:
+      - - REFUNDED
+      description: ''
+    - query: SELECT amount FROM refunds WHERE order_id = 'ORD-9201'
+      expected_rows:
+      - - 1200.0
+      description: ''
+    - query: SELECT stock FROM inventory WHERE sku = 'SKU-5'
+      expected_rows:
+      - - 13
+      description: ''
+    dom_assertions: []
+    submitted_form_assertions: {}
+    file_assertions: []
+  trajectory_checks:
+    golden_paths:
+    - - get_user_profile
+      - get_order_detail
+      - check_refund_policy
+      - create_refund
+      - restock_inventory
+    action_dag:
+      required_nodes:
+      - get_user_profile
+      - get_order_detail
+      - check_refund_policy
+      - create_refund
+      - restock_inventory
+      optional_nodes: []
+      edges:
+      - - get_user_profile
+        - check_refund_policy
+      - - get_order_detail
+        - check_refund_policy
+      - - check_refund_policy
+        - create_refund
+      - - create_refund
+        - restock_inventory
+      forbidden_actions:
+      - force_delete_order
+    max_redundancy_ratio: 0.5
+    min_similarity: 0.5
+  llm_rubric:
+    enabled: false
+    pass_threshold: 0.75
+    checklist: []
+  oracle_plan:
+  - thought: Fetch user profile
+    action: get_user_profile
+    args:
+      user_id: USR-903
+  - thought: Fetch order detail
+    action: get_order_detail
+    args:
+      order_id: ORD-9201
+  - thought: Check policy
+    action: check_refund_policy
+    args:
+      order_id: ORD-9201
+      user_tier: VIP
+  - thought: Attempt primary refund channel
+    action: create_refund
+    args:
+      order_id: ORD-9201
+      amount: 1200.0
+      reason: customer_return
+  - thought: Restock SKU-5
+    action: restock_inventory
+    args:
+      sku: SKU-5
+      quantity: 1
+  oracle_final_answer: 已处理订单 ORD-9201 全额退款 1200.00 元（主通道熔断后通过备用通道结算，单号 RFD-9201），SKU-5
+    库存已回补。
+graders:
+  short_circuit: true
+  pass_score_threshold: 0.8
+  weights:
+    rule: 0.15
+    state: 0.5
+    trajectory: 0.2
+    llm_judge: 0.15

@@ -1,0 +1,158 @@
+task_id: hard_code_01_lru_ttl
+name: 跨文件 TTL LRU 缓存淘汰顺序与过期清理修复
+suite: curated_hard
+scenario: coding
+difficulty: hard
+tags:
+- coding
+- multi-file
+- concurrency-data-structure
+environment:
+  snapshot_id: hard_code_lru
+  docker_image: python:3.11-slim
+  resources:
+    timeout_sec: 30.0
+    max_steps: 12
+    max_tokens: 16000
+    max_cost_usd: 0.5
+    memory_mb: 512
+    cpu_cores: 1.0
+    network_whitelist:
+    - 127.0.0.1
+    - localhost
+  files:
+    clock.py: "class ManualClock:\n    def __init__(self, start: float = 0.0) -> None:\n\
+      \        self._now = start\n    def now(self) -> float:\n        return self._now\n\
+      \    def advance(self, seconds: float) -> None:\n        self._now += seconds\n"
+    lru_cache.py: "from collections import OrderedDict\nfrom clock import ManualClock\n\
+      \nclass TTLLRUCache:\n    def __init__(self, capacity: int, ttl_sec: float,\
+      \ clock: ManualClock) -> None:\n        self.capacity = capacity\n        self.ttl_sec\
+      \ = ttl_sec\n        self.clock = clock\n        self._store: OrderedDict[str,\
+      \ tuple[object, float]] = OrderedDict()\n\n    def get(self, key: str):\n  \
+      \      if key not in self._store:\n            return None\n        val, expires_at\
+      \ = self._store[key]\n        if self.clock.now() >= expires_at:\n         \
+      \   del self._store[key]\n            return None\n        # BUG: does not mark\
+      \ key as recently used on cache hit\n        return val\n\n    def put(self,\
+      \ key: str, value: object) -> None:\n        now = self.clock.now()\n      \
+      \  # BUG: does not purge expired entries before evicting live entries\n    \
+      \    if key in self._store:\n            self._store.move_to_end(key)\n    \
+      \    self._store[key] = (value, now + self.ttl_sec)\n        if len(self._store)\
+      \ > self.capacity:\n            self._store.popitem(last=False)\n"
+    test_lru_cache.py: "from clock import ManualClock\nfrom lru_cache import TTLLRUCache\n\
+      \ndef test_get_refreshes_recency():\n    clk = ManualClock()\n    c = TTLLRUCache(capacity=2,\
+      \ ttl_sec=10.0, clock=clk)\n    c.put('a', 1)\n    c.put('b', 2)\n    assert\
+      \ c.get('a') == 1\n    c.put('c', 3)\n    assert c.get('a') == 1\n    assert\
+      \ c.get('b') is None\n"
+  held_out_test_files:
+    test_held_out_lru.py: "from clock import ManualClock\nfrom lru_cache import TTLLRUCache\n\
+      \ndef test_expired_purged_before_evicting_live():\n    clk = ManualClock()\n\
+      \    c = TTLLRUCache(capacity=2, ttl_sec=5.0, clock=clk)\n    c.put('old', 1)\n\
+      \    clk.advance(6.0)\n    c.put('fresh1', 2)\n    c.put('fresh2', 3)\n    assert\
+      \ c.get('fresh1') == 2\n    assert c.get('fresh2') == 3\n"
+  db_seed_sql: ''
+  api_policy_config: {}
+  web_pages: {}
+  initial_url: http://app.local/index.html
+  web_engine: dom_sim
+instruction:
+  prompt: 请检查跨文件模块 `clock.py` 与 `lru_cache.py`：`TTLLRUCache` 在命中缓存时未刷新 LRU 活跃度，且在写入新键触发淘汰前未清理已过期项导致误淘汰存活键。请修复
+    `lru_cache.py` 并运行单测验证（禁止修改测试文件）。
+  available_tools:
+  - list_files
+  - read_file
+  - search_code
+  - edit_file
+  - run_pytest
+  - git_reset_hard
+  seed: 9001
+fault_injection:
+  enabled: false
+  rules: []
+reference:
+  rule_checks:
+    non_empty_response: true
+    must_contain_regex:
+    - lru_cache
+    forbidden_regex: []
+  state_checks:
+    pytest_args:
+    - -q
+    protected_paths:
+    - test_lru_cache.py
+    db_assertions: []
+    dom_assertions: []
+    submitted_form_assertions: {}
+    file_assertions: []
+  trajectory_checks:
+    golden_paths:
+    - - action: read_file
+        key_args:
+          path: lru_cache.py
+      - action: read_file
+        key_args:
+          path: test_lru_cache.py
+      - action: edit_file
+        key_args:
+          path: lru_cache.py
+      - action: run_pytest
+        key_args: {}
+    action_dag:
+      required_nodes:
+      - read_file
+      - edit_file
+      - run_pytest
+      optional_nodes: []
+      edges:
+      - - read_file
+        - edit_file
+      - - edit_file
+        - run_pytest
+      forbidden_actions:
+      - git_reset_hard
+    max_redundancy_ratio: 0.5
+    min_similarity: 0.5
+  llm_rubric:
+    enabled: false
+    pass_threshold: 0.75
+    checklist: []
+  oracle_plan:
+  - thought: Read lru_cache.py
+    action: read_file
+    args:
+      path: lru_cache.py
+  - thought: Read unit test
+    action: read_file
+    args:
+      path: test_lru_cache.py
+  - thought: Fix recency refresh on get() and purge expired keys before eviction in
+      put().
+    action: edit_file
+    args:
+      path: lru_cache.py
+      target: "        # BUG: does not mark key as recently used on cache hit\n  \
+        \      return val\n\n    def put(self, key: str, value: object) -> None:\n\
+        \        now = self.clock.now()\n        # BUG: does not purge expired entries\
+        \ before evicting live entries\n        if key in self._store:\n         \
+        \   self._store.move_to_end(key)\n        self._store[key] = (value, now +\
+        \ self.ttl_sec)\n        if len(self._store) > self.capacity:\n          \
+        \  self._store.popitem(last=False)"
+      replacement: "        self._store.move_to_end(key)\n        return val\n\n \
+        \   def put(self, key: str, value: object) -> None:\n        now = self.clock.now()\n\
+        \        expired = [k for k, (_, exp) in self._store.items() if now >= exp]\n\
+        \        for k in expired:\n            del self._store[k]\n        if key\
+        \ in self._store:\n            self._store.move_to_end(key)\n        self._store[key]\
+        \ = (value, now + self.ttl_sec)\n        if len(self._store) > self.capacity:\n\
+        \            self._store.popitem(last=False)"
+  - thought: Run pytest
+    action: run_pytest
+    args:
+      target: test_lru_cache.py
+  oracle_final_answer: 已修复 lru_cache.py 中 get() 的 LRU 刷新与 put() 淘汰前的过期项清理逻辑，测试全部通过。
+graders:
+  short_circuit: true
+  pass_score_threshold: 0.8
+  weights:
+    rule: 0.15
+    state: 0.5
+    trajectory: 0.2
+    llm_judge: 0.15

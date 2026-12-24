@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -34,7 +35,12 @@ class OpenAIAgentsAdapter(BaseAgentAdapter):
         if self._client is None:
             from openai import AsyncOpenAI
 
-            self._client = AsyncOpenAI(api_key=self.api_key, base_url=self.base_url)
+            self._client = AsyncOpenAI(
+                api_key=self.api_key,
+                base_url=self.base_url,
+                timeout=60.0,
+                max_retries=3,
+            )
         return self._client
 
     async def execute(
@@ -65,19 +71,29 @@ class OpenAIAgentsAdapter(BaseAgentAdapter):
                 return RunnerOutput(final_answer="", terminated_reason="budget_exceeded")
 
             with collector.start_span("llm.chat_completion", kind="LLM"):
-                resp = await client.chat.completions.create(
-                    model=self.model,
-                    messages=messages,
-                    tools=tools_payload if tools_payload else None,
-                    temperature=self.temperature,
-                    seed=task.instruction.seed + trial_index,
-                )
+                resp = None
+                for attempt in range(3):
+                    try:
+                        resp = await client.chat.completions.create(
+                            model=self.model,
+                            messages=messages,
+                            tools=tools_payload if tools_payload else None,
+                            temperature=self.temperature,
+                            seed=task.instruction.seed + trial_index,
+                        )
+                        break
+                    except Exception as exc:
+                        if attempt < 2 and any(k in str(exc).lower() for k in ("429", "rate", "timeout", "502", "503")):
+                            await asyncio.sleep(1.5 * (attempt + 1))
+                            continue
+                        raise
 
             choice = resp.choices[0].message
             usage = getattr(resp, "usage", None)
             p_tok = int(getattr(usage, "prompt_tokens", 0) or 0)
             c_tok = int(getattr(usage, "completion_tokens", 0) or 0)
-            thought_text = (choice.content or "").strip()
+            reasoning_text = str(getattr(choice, "reasoning_content", "") or "").strip()
+            thought_text = (choice.content or reasoning_text or "").strip()
 
             tool_calls = getattr(choice, "tool_calls", None) or []
             if not tool_calls:

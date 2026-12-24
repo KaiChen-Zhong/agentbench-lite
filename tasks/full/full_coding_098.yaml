@@ -30,6 +30,7 @@ environment:
   api_policy_config: {}
   web_pages: {}
   initial_url: http://app.local/index.html
+  web_engine: dom_sim
 instruction:
   prompt: 仓库中的 `retry_util.py` 存在边界逻辑缺陷导致单测失败。请定位并修复源码 Bug（严禁修改测试文件 `test_retry_util.py`），完成后汇报修复摘要。
   available_tools:

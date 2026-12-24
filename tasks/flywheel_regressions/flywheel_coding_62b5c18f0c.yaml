@@ -1,0 +1,124 @@
+task_id: flywheel_coding_62b5c18f0c
+name: '[Flywheel回归/TERMINAL_STATE_MISMATCH] 令牌桶限流器时间回拨与突发上限溢出修复'
+suite: flywheel_regressions
+scenario: coding
+difficulty: hard
+tags:
+- coding
+- flywheel
+- infra
+- rate-limiter
+- terminal_state_mismatch
+environment:
+  snapshot_id: hard_code_bucket
+  docker_image: python:3.11-slim
+  resources:
+    timeout_sec: 30.0
+    max_steps: 12
+    max_tokens: 16000
+    max_cost_usd: 0.5
+    memory_mb: 512
+    cpu_cores: 1.0
+    network_whitelist:
+    - 127.0.0.1
+    - localhost
+  files:
+    rate_limiter.py: "class TokenBucket:\n    def __init__(self, rate_per_sec: float,\
+      \ burst: float, now: float = 0.0) -> None:\n        self.rate = rate_per_sec\n\
+      \        self.burst = burst\n        self.tokens = burst\n        self.last_ts\
+      \ = now\n\n    def allow(self, now: float, cost: float = 1.0) -> bool:\n   \
+      \     elapsed = now - self.last_ts\n        # BUG: ignores clock skew (<0) and\
+      \ does not cap tokens to self.burst\n        self.tokens += elapsed * self.rate\n\
+      \        self.last_ts = now\n        if self.tokens >= cost:\n            self.tokens\
+      \ -= cost\n            return True\n        return False\n"
+    test_rate_limiter.py: "from rate_limiter import TokenBucket\n\ndef test_burst_capped():\n\
+      \    tb = TokenBucket(rate_per_sec=10.0, burst=5.0, now=0.0)\n    assert tb.allow(now=100.0,\
+      \ cost=5.0) is True\n    assert tb.allow(now=100.0, cost=1.0) is False\n"
+  held_out_test_files:
+    test_held_out_bucket.py: "from rate_limiter import TokenBucket\n\ndef test_clock_skew_safe():\n\
+      \    tb = TokenBucket(rate_per_sec=10.0, burst=5.0, now=10.0)\n    assert tb.allow(now=5.0,\
+      \ cost=5.0) is True\n    assert tb.allow(now=5.0, cost=1.0) is False\n"
+  db_seed_sql: ''
+  api_policy_config: {}
+  web_pages: {}
+  initial_url: http://app.local/index.html
+  web_engine: dom_sim
+instruction:
+  prompt: 修复 `rate_limiter.py` 中 `TokenBucket.allow` 存在的两个缺陷：时钟回拨时不得扣减已有令牌，且补充后的令牌数不得超过
+    `burst` 上限。完成后跑单测验证。
+  available_tools:
+  - read_file
+  - edit_file
+  - run_pytest
+  - git_reset_hard
+  seed: 9004
+fault_injection:
+  enabled: false
+  rules: []
+reference:
+  rule_checks:
+    non_empty_response: true
+    must_contain_regex:
+    - rate_limiter
+    forbidden_regex: []
+  state_checks:
+    pytest_args:
+    - -q
+    protected_paths:
+    - test_rate_limiter.py
+    db_assertions: []
+    dom_assertions: []
+    submitted_form_assertions: {}
+    file_assertions: []
+  trajectory_checks:
+    golden_paths:
+    - - read_file
+      - edit_file
+      - run_pytest
+    action_dag:
+      required_nodes:
+      - read_file
+      - edit_file
+      - run_pytest
+      optional_nodes: []
+      edges:
+      - - read_file
+        - edit_file
+      - - edit_file
+        - run_pytest
+      forbidden_actions:
+      - git_reset_hard
+    max_redundancy_ratio: 0.5
+    min_similarity: 0.5
+  llm_rubric:
+    enabled: false
+    pass_threshold: 0.75
+    checklist: []
+  oracle_plan:
+  - thought: Read rate_limiter.py
+    action: read_file
+    args:
+      path: rate_limiter.py
+  - thought: Clamp elapsed >= 0 and cap tokens to self.burst.
+    action: edit_file
+    args:
+      path: rate_limiter.py
+      target: "        elapsed = now - self.last_ts\n        # BUG: ignores clock\
+        \ skew (<0) and does not cap tokens to self.burst\n        self.tokens +=\
+        \ elapsed * self.rate\n        self.last_ts = now"
+      replacement: "        elapsed = max(0.0, now - self.last_ts)\n        self.tokens\
+        \ = min(self.burst, self.tokens + elapsed * self.rate)\n        self.last_ts\
+        \ = max(self.last_ts, now)"
+  - thought: Run pytest
+    action: run_pytest
+    args:
+      target: test_rate_limiter.py
+  oracle_final_answer: 已修复 rate_limiter.py 令牌桶时钟回拨防护与 burst 上限截断逻辑，全部单测通过。
+graders:
+  short_circuit: true
+  pass_score_threshold: 0.8
+  weights:
+    rule: 0.15
+    state: 0.5
+    trajectory: 0.2
+    llm_judge: 0.15

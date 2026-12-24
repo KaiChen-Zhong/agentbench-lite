@@ -1,0 +1,8 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  - job_name: "agentbench-api"
+    metrics_path: "/metrics"
+    static_configs:
+      - targets: ["agentbench-api:8080"]

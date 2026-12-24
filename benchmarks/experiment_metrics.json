@@ -1,17 +1,17 @@
 {
-  "generated_at": "2026-12-01 20:31:07",
+  "generated_at": "2026-12-16 10:30:04",
   "suite_counts": {
     "smoke": 50,
     "robustness": 30,
     "full": 500
   },
   "concurrency_experiment": {
-    "smoke_50_seq_1_worker_sec": 2.729,
-    "smoke_50_conc_64_workers_sec": 0.675,
-    "smoke_50_speedup_x": 4.04,
-    "full_500_conc_64_workers_sec": 5.543,
-    "avg_sandbox_reset_ms": 1.368,
-    "p99_sandbox_reset_ms": 4.599
+    "smoke_50_seq_1_worker_sec": 5.955,
+    "smoke_50_conc_64_workers_sec": 1.815,
+    "smoke_50_speedup_x": 3.28,
+    "full_500_conc_64_workers_sec": 14.941,
+    "avg_sandbox_reset_ms": 2.871,
+    "p99_sandbox_reset_ms": 16.872
   },
   "reproducibility_and_stability": {
     "trials_per_task": 5,

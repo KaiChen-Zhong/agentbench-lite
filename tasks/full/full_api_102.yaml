@@ -33,6 +33,7 @@ environment:
   api_policy_config: {}
   web_pages: {}
   initial_url: http://app.local/index.html
+  web_engine: dom_sim
 instruction:
   prompt: 客户 `USR-202` 针对订单 `ORD-2102` 发起售后退款申请。请严格查询用户等级与订单详情，核验退款政策：若符合全额或阶梯部分退款条件，请执行对应金额退款并回补库存；若超出退款期限不可直接退款，请创建
     HIGH 优先级人工升级工单，严禁删单。最后回复处理单号与详情。

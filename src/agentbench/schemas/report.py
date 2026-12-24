@@ -41,6 +41,7 @@ class TrajectoryDiagnostics(BaseModel):
     tool_precision: float = 1.0
     tool_recall: float = 1.0
     tool_f1: float = 1.0
+    param_accuracy: float = 1.0
     normalized_edit_similarity: float = 1.0
     matched_golden_path: list[str] = Field(default_factory=list)
     step_redundancy_ratio: float = 0.0
@@ -75,6 +76,42 @@ class TrialEvaluation(BaseModel):
     trajectory_diagnostics: TrajectoryDiagnostics = Field(default_factory=TrajectoryDiagnostics)
     robustness: RobustnessMetrics | None = None
     trace: AgentTrace
+    trace_artifact_uri: str | None = None
+
+
+class RunJobStatus(BaseModel):
+    """Async evaluation job tracking status & checkpoint progress."""
+
+    job_id: str
+    run_id: str
+    suite: str
+    agent_name: str
+    status: Literal["QUEUED", "RUNNING", "COMPLETED", "FAILED", "CANCELLED"] = "QUEUED"
+    total_trials: int = 0
+    completed_trials: int = 0
+    passed_trials: int = 0
+    failed_trials: int = 0
+    resumed_from_checkpoint: int = 0
+    current_task_id: str | None = None
+    error_message: str | None = None
+    created_at: str = ""
+    updated_at: str = ""
+
+
+class JudgeCalibrationReport(BaseModel):
+    """Statistical alignment report validating LLM-as-a-Judge against human Golden Set."""
+
+    judge_mode: str
+    golden_set_size: int
+    binary_agreement: float
+    cohens_kappa: float
+    spearman_rho: float
+    mean_absolute_error: float
+    position_swap_consistency: float
+    meets_release_gate: bool
+    min_kappa_threshold: float = 0.75
+    confusion_matrix: dict[str, int] = Field(default_factory=dict)
+    mismatched_sample_ids: list[str] = Field(default_factory=list)
 
 
 class TaskStabilitySummary(BaseModel):

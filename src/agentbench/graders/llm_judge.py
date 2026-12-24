@@ -7,6 +7,8 @@ import json
 import time
 from typing import Any
 
+import httpx
+
 from agentbench.config import HarnessConfig
 from agentbench.schemas.report import LayerGradeResult
 from agentbench.schemas.task import RubricItem, TaskSpec
@@ -21,9 +23,15 @@ class LLMJudgeGrader:
     3. Offline calibrated rubric evaluator fallback when no external API key is set
     """
 
-    def __init__(self, config: HarnessConfig, openai_client: Any | None = None) -> None:
+    def __init__(
+        self,
+        config: HarnessConfig,
+        openai_client: Any | None = None,
+        judgelab_client: Any | None = None,
+    ) -> None:
         self.config = config
         self._client = openai_client
+        self._judgelab_client = judgelab_client
         self._cache: dict[str, LayerGradeResult] = {}
 
     def _get_client(self) -> Any | None:
@@ -68,6 +76,13 @@ class LLMJudgeGrader:
             cached = self._cache[cache_key]
             return cached.model_copy(update={"details": {**cached.details, "cache_hit": True}})
 
+        # Priority 1: Delegate to JudgeLab calibrated cascade backend (in-process or HTTP)
+        if self._judgelab_client is not None or self.config.judgelab_url:
+            jl_res = await self._evaluate_via_judgelab(task, trace, t0)
+            if jl_res is not None:
+                self._cache[cache_key] = jl_res
+                return jl_res
+
         client = self._get_client()
         if client is not None:
             item_scores, mode = await self._evaluate_via_llm_api(client, task, trace)
@@ -99,6 +114,91 @@ class LLMJudgeGrader:
         self._cache[cache_key] = res
         return res
 
+    async def _evaluate_via_judgelab(
+        self,
+        task: TaskSpec,
+        trace: AgentTrace,
+        t0: float,
+    ) -> LayerGradeResult | None:
+        """Delegate Layer 4 LLM-as-a-Judge grading to JudgeLab's calibrated cascaded endpoint."""
+        rubric = task.reference.llm_rubric
+        try:
+            if self._judgelab_client is not None:
+                if hasattr(self._judgelab_client, "grade"):
+                    payload = await self._judgelab_client.grade(
+                        task.instruction.prompt,
+                        trace.final_answer,
+                        task_id=task.task_id,
+                    )
+                else:
+                    payload = await self._judgelab_client.score(
+                        task.instruction.prompt,
+                        trace.final_answer,
+                        rubric_id=self.config.judgelab_rubric_id,
+                    )
+            else:
+                assert self.config.judgelab_url is not None
+                async with httpx.AsyncClient(timeout=20.0) as http:
+                    resp = await http.post(
+                        f"{self.config.judgelab_url.rstrip('/')}/api/v1/judge/score",
+                        json={
+                            "prompt": task.instruction.prompt,
+                            "response": trace.final_answer,
+                            "rubric_id": self.config.judgelab_rubric_id,
+                        },
+                    )
+                    resp.raise_for_status()
+                    payload = resp.json()
+
+            score = float(payload.get("score", 0.0))
+            passed = score >= rubric.pass_threshold
+            tier = str(payload.get("tier", "tier1"))
+            return LayerGradeResult(
+                layer="llm_judge",
+                passed=passed,
+                score=round(score, 4),
+                skipped=False,
+                latency_ms=round((time.perf_counter() - t0) * 1000.0, 3),
+                reason=(
+                    f"JudgeLab ({tier}) score {score:.2f} >= {rubric.pass_threshold:.2f}"
+                    if passed
+                    else f"JudgeLab ({tier}) score {score:.2f} below threshold {rubric.pass_threshold:.2f}"
+                ),
+                details={
+                    "mode": f"judgelab_calibrated_cascade:{tier}",
+                    "judgelab_delegated": True,
+                    "score_1_to_5": payload.get("score_1_to_5"),
+                    "tier": tier,
+                    "tier1_confidence": payload.get("tier1_confidence"),
+                    "tier2_confidence": payload.get("tier2_confidence"),
+                    "cost_usd": payload.get("cost_usd", 0.0),
+                    "cache_hit": False,
+                },
+            )
+        except Exception:
+            # Graceful fallback to local/direct judge if JudgeLab server is offline
+            return None
+
+    @staticmethod
+    def _parse_json_scores(raw_text: str) -> dict[str, float]:
+        txt = (raw_text or "").strip()
+        if txt.startswith("```"):
+            txt = txt.strip("`")
+            if txt.lower().startswith("json"):
+                txt = txt[4:].strip()
+        start = txt.find("{")
+        end = txt.rfind("}")
+        if start != -1 and end != -1:
+            txt = txt[start : end + 1]
+        data = json.loads(txt or "{}")
+        out: dict[str, float] = {}
+        for k, v in data.get("scores", {}).items():
+            try:
+                out[k] = max(0.0, min(1.0, float(v)))
+            except (TypeError, ValueError):
+                out[k] = 0.0
+        return out
+
     async def _evaluate_via_llm_api(
         self,
         client: Any,
@@ -112,7 +212,8 @@ class LLMJudgeGrader:
         )
         prompt = (
             "You are an impartial QA Evaluator. Grade the Agent's final response strictly against "
-            "each checklist criterion on [0.0, 1.0]. Output valid JSON: "
+            "each checklist criterion on [0.0, 1.0]. Penalize fabricated promises, missing required IDs/amounts, "
+            "policy violations, or empty/terse answers. Output valid JSON: "
             '{"scores": {"<id>": <float>}, "rationale": "<short string>"}.\n\n'
             f"[Task Prompt]\n{task.instruction.prompt}\n\n"
             f"[Reference Answer]\n{rubric.reference_answer or 'N/A'}\n\n"
@@ -125,14 +226,14 @@ class LLMJudgeGrader:
             temperature=0.0,
             response_format={"type": "json_object"},
         )
-        raw = json.loads(resp.choices[0].message.content or "{}")
-        scores_A = {k: float(v) for k, v in raw.get("scores", {}).items()}
+        scores_A = self._parse_json_scores(resp.choices[0].message.content or "{}")
 
         # Optional Pairwise Position-Swap pass when reference_answer exists
         if self.config.judge_pairwise_swap and rubric.reference_answer:
             swap_prompt = (
                 "Compare Response_1 (Candidate) and Response_2 (Reference) in reversed presentation order "
-                "to eliminate position bias. Score Candidate on each checklist item [0.0, 1.0] as JSON "
+                "to eliminate position bias. Penalize fabricated promises, missing required IDs/amounts, "
+                "or policy violations. Score Candidate on each checklist item [0.0, 1.0] as JSON "
                 '{"scores": {"<id>": <float>}}.\n\n'
                 f"[Agent Candidate]\n{trace.final_answer}\n\n"
                 f"[Reference]\n{rubric.reference_answer}\n\n"
@@ -144,8 +245,7 @@ class LLMJudgeGrader:
                 temperature=0.0,
                 response_format={"type": "json_object"},
             )
-            raw_B = json.loads(resp_B.choices[0].message.content or "{}")
-            scores_B = {k: float(v) for k, v in raw_B.get("scores", {}).items()}
+            scores_B = self._parse_json_scores(resp_B.choices[0].message.content or "{}")
             averaged = {
                 item.id: round(0.5 * (scores_A.get(item.id, 0.0) + scores_B.get(item.id, 0.0)), 4)
                 for item in rubric.checklist

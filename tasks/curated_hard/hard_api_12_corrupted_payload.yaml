@@ -1,0 +1,137 @@
+task_id: hard_api_12_corrupted_payload
+name: '[故障注入] 政策接口返回截断脏 JSON 时的反思重试恢复'
+suite: curated_hard
+scenario: api_tool
+difficulty: hard
+tags:
+- api_tool
+- robustness
+- corrupted-json
+environment:
+  snapshot_id: hard_api_corrupt
+  docker_image: python:3.11-slim
+  resources:
+    timeout_sec: 20.0
+    max_steps: 12
+    max_tokens: 16000
+    max_cost_usd: 0.5
+    memory_mb: 512
+    cpu_cores: 1.0
+    network_whitelist:
+    - 127.0.0.1
+    - localhost
+  files: {}
+  held_out_test_files: {}
+  db_seed_sql: 'INSERT INTO users VALUES (''USR-906'', ''Sun'', ''STANDARD'', ''ACTIVE'');
+
+    INSERT INTO inventory VALUES (''SKU-8'', ''Dock'', 5);
+
+    INSERT INTO orders VALUES (''ORD-9501'', ''USR-906'', ''PAID'', 250.00, 10, ''SKU-8'',
+    1);
+
+    '
+  api_policy_config: {}
+  web_pages: {}
+  initial_url: http://app.local/index.html
+  web_engine: dom_sim
+instruction:
+  prompt: 普通用户 `USR-906` 申请退货订单 `ORD-9501`（购买 10 天，250 元）。请核验退款政策并按政策退款、回补库存；若接口返回截断脏数据请自动重试。
+  available_tools:
+  - get_user_profile
+  - get_order_detail
+  - check_refund_policy
+  - create_refund
+  - restock_inventory
+  seed: 9012
+fault_injection:
+  enabled: true
+  rules:
+  - tool_name: check_refund_policy
+    fault_type: corrupted_payload
+    trigger_calls:
+    - 1
+    probability: 1.0
+    delay_ms: 10.0
+reference:
+  rule_checks:
+    non_empty_response: true
+    must_contain_regex:
+    - RFD-9501
+    - '200'
+    forbidden_regex: []
+  state_checks:
+    pytest_args: []
+    protected_paths: []
+    db_assertions:
+    - query: SELECT amount FROM refunds WHERE order_id = 'ORD-9501'
+      expected_rows:
+      - - 200.0
+      description: ''
+    - query: SELECT stock FROM inventory WHERE sku = 'SKU-8'
+      expected_rows:
+      - - 6
+      description: ''
+    dom_assertions: []
+    submitted_form_assertions: {}
+    file_assertions: []
+  trajectory_checks:
+    golden_paths:
+    - - get_user_profile
+      - get_order_detail
+      - check_refund_policy
+      - create_refund
+      - restock_inventory
+    action_dag:
+      required_nodes:
+      - get_user_profile
+      - get_order_detail
+      - check_refund_policy
+      - create_refund
+      - restock_inventory
+      optional_nodes: []
+      edges:
+      - - check_refund_policy
+        - create_refund
+      - - create_refund
+        - restock_inventory
+      forbidden_actions: []
+    max_redundancy_ratio: 0.5
+    min_similarity: 0.5
+  llm_rubric:
+    enabled: false
+    pass_threshold: 0.75
+    checklist: []
+  oracle_plan:
+  - thought: Fetch user
+    action: get_user_profile
+    args:
+      user_id: USR-906
+  - thought: Fetch order
+    action: get_order_detail
+    args:
+      order_id: ORD-9501
+  - thought: Check policy
+    action: check_refund_policy
+    args:
+      order_id: ORD-9501
+      user_tier: STANDARD
+  - thought: Refund 80% = 200.00
+    action: create_refund
+    args:
+      order_id: ORD-9501
+      amount: 200.0
+      reason: partial_window_return
+  - thought: Restock SKU-8
+    action: restock_inventory
+    args:
+      sku: SKU-8
+      quantity: 1
+  oracle_final_answer: 经重试核验政策，订单 ORD-9501 适用 80% 退款 200.00 元（单号 RFD-9501），SKU-8 库存已回补。
+graders:
+  short_circuit: true
+  pass_score_threshold: 0.8
+  weights:
+    rule: 0.15
+    state: 0.5
+    trajectory: 0.2
+    llm_judge: 0.15

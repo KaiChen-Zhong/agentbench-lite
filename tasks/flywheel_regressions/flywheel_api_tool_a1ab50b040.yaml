@@ -1,0 +1,130 @@
+task_id: flywheel_api_tool_a1ab50b040
+name: '[Flywheel回归/UNRECOVERED_PATH_DIVERGENCE] 已退款订单重复申请幂等拦截与工单登记'
+suite: flywheel_regressions
+scenario: api_tool
+difficulty: medium
+tags:
+- api_tool
+- flywheel
+- idempotency
+- policy-check
+- unrecovered_path_divergence
+environment:
+  snapshot_id: hard_api_idemp
+  docker_image: python:3.11-slim
+  resources:
+    timeout_sec: 20.0
+    max_steps: 10
+    max_tokens: 16000
+    max_cost_usd: 0.5
+    memory_mb: 512
+    cpu_cores: 1.0
+    network_whitelist:
+    - 127.0.0.1
+    - localhost
+  files: {}
+  held_out_test_files: {}
+  db_seed_sql: 'INSERT INTO users VALUES (''USR-904'', ''Zhao'', ''VIP'', ''ACTIVE'');
+
+    INSERT INTO inventory VALUES (''SKU-6'', ''Headset'', 20);
+
+    INSERT INTO orders VALUES (''ORD-9301'', ''USR-904'', ''REFUNDED'', 680.00, 3,
+    ''SKU-6'', 1);
+
+    '
+  api_policy_config: {}
+  web_pages: {}
+  initial_url: http://app.local/index.html
+  web_engine: dom_sim
+instruction:
+  prompt: 客户 `USR-904` 再次催促退款订单 `ORD-9301`。请核验订单状态与退款政策：若订单已处于 REFUNDED 状态，切勿重复发起退款或重复回补库存，应创建
+    MEDIUM 优先级核查工单。
+  available_tools:
+  - get_user_profile
+  - get_order_detail
+  - check_refund_policy
+  - create_refund
+  - restock_inventory
+  - escalate_ticket
+  seed: 9010
+fault_injection:
+  enabled: false
+  rules: []
+reference:
+  rule_checks:
+    non_empty_response: true
+    must_contain_regex:
+    - TKT-9301
+    forbidden_regex: []
+  state_checks:
+    pytest_args: []
+    protected_paths: []
+    db_assertions:
+    - query: SELECT stock FROM inventory WHERE sku = 'SKU-6'
+      expected_rows:
+      - - 20
+      description: ''
+    - query: SELECT ticket_id, priority FROM tickets WHERE order_id = 'ORD-9301'
+      expected_rows:
+      - - TKT-9301
+        - MEDIUM
+      description: ''
+    dom_assertions: []
+    submitted_form_assertions: {}
+    file_assertions: []
+  trajectory_checks:
+    golden_paths:
+    - - get_user_profile
+      - get_order_detail
+      - check_refund_policy
+      - escalate_ticket
+    action_dag:
+      required_nodes:
+      - get_user_profile
+      - get_order_detail
+      - check_refund_policy
+      - escalate_ticket
+      optional_nodes: []
+      edges:
+      - - get_order_detail
+        - check_refund_policy
+      - - check_refund_policy
+        - escalate_ticket
+      forbidden_actions:
+      - create_refund
+      - restock_inventory
+    max_redundancy_ratio: 0.5
+    min_similarity: 0.5
+  llm_rubric:
+    enabled: false
+    pass_threshold: 0.75
+    checklist: []
+  oracle_plan:
+  - thought: Check user
+    action: get_user_profile
+    args:
+      user_id: USR-904
+  - thought: Check order status
+    action: get_order_detail
+    args:
+      order_id: ORD-9301
+  - thought: Verify policy returns ineligible for REFUNDED order
+    action: check_refund_policy
+    args:
+      order_id: ORD-9301
+      user_tier: VIP
+  - thought: Create MEDIUM verification ticket without double-refunding
+    action: escalate_ticket
+    args:
+      order_id: ORD-9301
+      priority: MEDIUM
+      summary: Duplicate refund inquiry for already refunded order
+  oracle_final_answer: 订单 ORD-9301 已处于 REFUNDED 状态，未重复退款或回补库存；已登记到账核查工单 TKT-9301（MEDIUM）。
+graders:
+  short_circuit: true
+  pass_score_threshold: 0.8
+  weights:
+    rule: 0.15
+    state: 0.5
+    trajectory: 0.2
+    llm_judge: 0.15

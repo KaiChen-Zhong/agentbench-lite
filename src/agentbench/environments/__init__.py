@@ -5,7 +5,11 @@ from __future__ import annotations
 from agentbench.environments.api_env import APIToolEnvironment
 from agentbench.environments.base import BaseTaskEnvironment, ToolDefinition
 from agentbench.environments.coding_env import CodingEnvironment
-from agentbench.environments.web_env import WebBrowserEnvironment
+from agentbench.environments.web_env import (
+    PlaywrightWebBrowserEnvironment,
+    WebBrowserEnvironment,
+    resolve_web_environment,
+)
 from agentbench.sandbox.base import BaseSandbox
 from agentbench.schemas.task import TaskSpec
 
@@ -17,7 +21,7 @@ def create_task_environment(task: TaskSpec, sandbox: BaseSandbox) -> BaseTaskEnv
     if task.scenario == "api_tool":
         return APIToolEnvironment(task, sandbox)
     if task.scenario == "web_browser":
-        return WebBrowserEnvironment(task, sandbox)
+        return resolve_web_environment(task, sandbox)
     raise ValueError(f"Unsupported task scenario: {task.scenario}")
 
 
@@ -27,5 +31,7 @@ __all__ = [
     "CodingEnvironment",
     "APIToolEnvironment",
     "WebBrowserEnvironment",
+    "PlaywrightWebBrowserEnvironment",
+    "resolve_web_environment",
     "create_task_environment",
 ]

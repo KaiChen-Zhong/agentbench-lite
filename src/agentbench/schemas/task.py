@@ -10,8 +10,9 @@ from pydantic import BaseModel, Field, model_validator
 
 
 ScenarioType = Literal["coding", "api_tool", "web_browser"]
-SuiteType = Literal["smoke", "full", "robustness"]
+SuiteType = Literal["smoke", "full", "robustness", "curated_hard", "flywheel_regressions"]
 DifficultyType = Literal["easy", "medium", "hard"]
+WebEngineType = Literal["dom_sim", "playwright"]
 FaultType = Literal[
     "timeout",
     "http_500",
@@ -51,6 +52,7 @@ class EnvironmentSpec(BaseModel):
     # For Web Browser tasks: virtual URL/page_id -> HTML document
     web_pages: dict[str, str] = Field(default_factory=dict)
     initial_url: str = Field(default="http://app.local/index.html")
+    web_engine: WebEngineType = Field(default="dom_sim")
 
 
 class InstructionSpec(BaseModel):
@@ -165,10 +167,18 @@ class ActionDAGSpec(BaseModel):
         return self
 
 
+class GoldenStepSpec(BaseModel):
+    """Structured golden trajectory step supporting parameter-level weighted comparison."""
+
+    action: str
+    key_args: dict[str, Any] = Field(default_factory=dict)
+
+
 class TrajectoryCheckSpec(BaseModel):
     """Layer 3 trajectory quality, DAG conformance, and loop constraints."""
 
-    golden_paths: list[list[str]] = Field(default_factory=list)
+    # Supports plain tool names OR structured {action, key_args} specs for weighted edit distance
+    golden_paths: list[list[str | GoldenStepSpec]] = Field(default_factory=list)
     action_dag: ActionDAGSpec = Field(default_factory=ActionDAGSpec)
     max_redundancy_ratio: float = Field(default=0.5, ge=0.0, le=1.0)
     min_similarity: float = Field(default=0.5, ge=0.0, le=1.0)

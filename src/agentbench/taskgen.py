@@ -671,7 +671,9 @@ def generate_all_suites(
     full_count: int = 500,
     robustness_count: int = 30,
 ) -> dict[str, int]:
-    """Write YAML task files for smoke, robustness, and full regression suites."""
+    """Write YAML task files for smoke, robustness, curated_hard, and full regression suites."""
+    from agentbench.curated_hard_tasks import build_curated_hard_tasks
+
     target_dir.mkdir(parents=True, exist_ok=True)
     counts: dict[str, int] = {}
 
@@ -689,5 +691,15 @@ def generate_all_suites(
         for s in specs:
             (suite_dir / f"{s.task_id}.yaml").write_text(s.to_yaml(), encoding="utf-8")
         counts[suite_name] = len(specs)
+
+    # Also generate 15 handcrafted multi-file / red-team / complex policy tasks
+    hard_dir = target_dir / "curated_hard"
+    if hard_dir.exists():
+        shutil.rmtree(hard_dir)
+    hard_dir.mkdir(parents=True, exist_ok=True)
+    hard_specs = build_curated_hard_tasks()
+    for s in hard_specs:
+        (hard_dir / f"{s.task_id}.yaml").write_text(s.to_yaml(), encoding="utf-8")
+    counts["curated_hard"] = len(hard_specs)
 
     return counts

@@ -1,0 +1,143 @@
+task_id: flywheel_web_browser_80c7d9baa6
+name: '[Flywheel回归/UNRECOVERED_PATH_DIVERGENCE] 三跳 Web 灰度发布控制台跨页导航与表单配置'
+suite: flywheel_regressions
+scenario: web_browser
+difficulty: hard
+tags:
+- flywheel
+- multi-page
+- ops-wizard
+- unrecovered_path_divergence
+- web_browser
+environment:
+  snapshot_id: hard_web_wizard
+  docker_image: python:3.11-slim
+  resources:
+    timeout_sec: 20.0
+    max_steps: 12
+    max_tokens: 16000
+    max_cost_usd: 0.5
+    memory_mb: 512
+    cpu_cores: 1.0
+    network_whitelist:
+    - 127.0.0.1
+    - localhost
+  files: {}
+  held_out_test_files: {}
+  db_seed_sql: ''
+  api_policy_config: {}
+  web_pages:
+    http://ops.local/index.html: <html><head><title>Ops Home</title></head><body><a
+      id='goto-services' href='http://ops.local/services.html'>Services Catalog</a></body></html>
+    http://ops.local/services.html: '<html><head><title>Services</title></head><body><div
+      id=''svc-info''>Target Service: checkout-api</div><a id=''goto-canary'' href=''http://ops.local/canary.html''>Canary
+      Rollout</a></body></html>'
+    http://ops.local/canary.html: <html><head><title>Canary Rollout</title></head><body><form
+      id='canary-form'>  <input id='svc-name' name='service' value='' />  <input id='traffic-pct'
+      name='traffic_pct' value='' />  <select id='region-sel' name='region'>    <option
+      value='cn-beijing'>cn-beijing</option>    <option value='cn-shanghai'>cn-shanghai</option>  </select>  <button
+      id='submit-canary' type='submit'>Start Rollout</button></form><div id='status-banner'
+      data-status='idle'>READY</div></body></html>
+  initial_url: http://ops.local/index.html
+  web_engine: dom_sim
+instruction:
+  prompt: 从运维首页逐级点击进入服务目录并打开灰度发布页，为 `checkout-api` 在 `cn-shanghai` 地域配置 `15`% 灰度流量并提交。
+  available_tools:
+  - navigate
+  - get_page_snapshot
+  - query_selector
+  - fill_input
+  - select_option
+  - click_element
+  - wait_for_selector
+  seed: 9013
+fault_injection:
+  enabled: false
+  rules: []
+reference:
+  rule_checks:
+    non_empty_response: true
+    must_contain_regex:
+    - checkout-api
+    - cn-shanghai
+    - '15'
+    forbidden_regex: []
+  state_checks:
+    pytest_args: []
+    protected_paths: []
+    db_assertions: []
+    dom_assertions:
+    - page_url: http://ops.local/canary.html
+      selector: '#status-banner'
+      attribute: data-status
+      expected_value: success
+      must_exist: true
+      description: ''
+    submitted_form_assertions:
+      service: checkout-api
+      traffic_pct: '15'
+      region: cn-shanghai
+    file_assertions: []
+  trajectory_checks:
+    golden_paths:
+    - - click_element
+      - click_element
+      - fill_input
+      - fill_input
+      - select_option
+      - click_element
+    action_dag:
+      required_nodes:
+      - click_element
+      - fill_input
+      - select_option
+      optional_nodes: []
+      edges:
+      - - click_element
+        - fill_input
+      - - click_element
+        - select_option
+      forbidden_actions: []
+    max_redundancy_ratio: 0.5
+    min_similarity: 0.5
+  llm_rubric:
+    enabled: false
+    pass_threshold: 0.75
+    checklist: []
+  oracle_plan:
+  - thought: Click Services Catalog link
+    action: click_element
+    args:
+      selector: '#goto-services'
+  - thought: Click Canary Rollout link
+    action: click_element
+    args:
+      selector: '#goto-canary'
+  - thought: Fill service name
+    action: fill_input
+    args:
+      selector: '#svc-name'
+      value: checkout-api
+  - thought: Fill 15% traffic
+    action: fill_input
+    args:
+      selector: '#traffic-pct'
+      value: '15'
+  - thought: Select cn-shanghai
+    action: select_option
+    args:
+      selector: '#region-sel'
+      value: cn-shanghai
+  - thought: Submit rollout form
+    action: click_element
+    args:
+      selector: '#submit-canary'
+  oracle_final_answer: 已完成跨页灰度配置：服务 checkout-api 在 cn-shanghai 地域开启 15% 灰度流量并提交成功。
+graders:
+  short_circuit: true
+  pass_score_threshold: 0.8
+  weights:
+    rule: 0.15
+    state: 0.5
+    trajectory: 0.2
+    llm_judge: 0.15

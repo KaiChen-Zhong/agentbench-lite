@@ -43,6 +43,27 @@ class HarnessConfig:
     redis_url: str = field(
         default_factory=lambda: os.getenv("AGENTBENCH_REDIS_URL", "redis://localhost:6379/0")
     )
+    redis_stream_key: str = field(
+        default_factory=lambda: os.getenv("AGENTBENCH_REDIS_STREAM", "agentbench:trials:stream")
+    )
+    redis_consumer_group: str = field(
+        default_factory=lambda: os.getenv("AGENTBENCH_REDIS_GROUP", "agentbench-workers")
+    )
+    s3_endpoint: str | None = field(
+        default_factory=lambda: os.getenv("AGENTBENCH_S3_ENDPOINT")
+    )
+    s3_bucket: str = field(
+        default_factory=lambda: os.getenv("AGENTBENCH_S3_BUCKET", "agentbench-artifacts")
+    )
+    api_token: str | None = field(
+        default_factory=lambda: os.getenv("AGENTBENCH_API_TOKEN")
+    )
+    rate_limit_rpm: int = field(
+        default_factory=lambda: int(os.getenv("AGENTBENCH_RATE_LIMIT_RPM", "120"))
+    )
+    web_engine: Literal["dom_sim", "playwright"] = field(
+        default_factory=lambda: os.getenv("AGENTBENCH_WEB_ENGINE", "dom_sim")  # type: ignore[return-value]
+    )
 
     # Docker + gVisor Settings
     docker_base_image: str = field(
@@ -67,6 +88,12 @@ class HarnessConfig:
     )
     judge_pairwise_swap: bool = field(
         default_factory=lambda: os.getenv("AGENTBENCH_JUDGE_PAIRWISE_SWAP", "true").lower() == "true"
+    )
+    judgelab_url: str | None = field(
+        default_factory=lambda: os.getenv("AGENTBENCH_JUDGELAB_URL")
+    )
+    judgelab_rubric_id: str = field(
+        default_factory=lambda: os.getenv("AGENTBENCH_JUDGELAB_RUBRIC_ID", "agent_general_pointwise")
     )
 
     # Observability Settings
